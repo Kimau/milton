@@ -18,8 +18,6 @@
 
 
 #define RENDER_CHUNK_SIZE_LOG2 28
-// Used when the view is zoomed out further than RENDER_CHUNK_ZOOMED_OUT_SCALE. Chunks of the regular
-// size are only a few pixels wide there, and we clear the render data when moving to another chunk.
 #define RENDER_CHUNK_SIZE_LOG2_ZOOMED_OUT 34
 #define RENDER_CHUNK_ZOOMED_OUT_SCALE (1<<16)
 
@@ -71,13 +69,12 @@ struct RenderBackend
 {
     f32 viewport_limits[2];  // OpenGL limits to the framebuffer size.
 
-    v2i render_center;  // In chunks.
+    v2i render_center;
     i32 render_chunk_size_log2;
 
     // OpenGL programs.
 
     GLuint stroke_program;
-    GLuint stroke_eraser_program;
 
     GLuint stroke_clear_program;
     GLuint stroke_info_program;
@@ -94,6 +91,7 @@ struct RenderBackend
     GLuint exporter_program;
     GLuint texture_fill_program;
     GLuint postproc_program;
+    GLuint postproc_transparent_program;
     GLuint blur_program;
 #if MILTON_DEBUG
     GLuint simple_program;
@@ -119,7 +117,7 @@ struct RenderBackend
 
     // Objects used in rendering.
     GLuint canvas_texture;
-    GLuint eraser_texture;
+    GLuint effects_texture;
     GLuint helper_texture;  // Used for various effects..
     GLuint stencil_texture;
     GLuint stroke_info_texture;
@@ -135,10 +133,11 @@ struct RenderBackend
     i32 height;
 
     v3f background_color;
-    i32 scale;  // zoom
+    f32 scale;
 
     // See MAX_DEPTH_VALUE
     i32 stroke_z;
+    b32 stroke_z_wrapped;
 
     // TODO: Re-enable these?
     // Cached values for stroke rendering uniforms.
@@ -158,27 +157,44 @@ enum GLVendor
     GLVendor_UNKNOWN,
 };
 
-char DEBUG_g_buffers[100000];
+#if MILTON_DEBUG
+    static char DEBUG_g_buffers[100000];
+#endif
 
 static void
 DEBUG_gl_mark_buffer(GLuint buffer)
 {
-    mlt_assert(buffer < 100000);
-    DEBUG_g_buffers[buffer] = 1;
+    #if MILTON_DEBUG
+        if ( buffer < array_count(DEBUG_g_buffers) ) {
+            DEBUG_g_buffers[buffer] = 1;
+        }
+    #endif
 }
 
 static void
 DEBUG_gl_unmark_buffer(GLuint buffer)
 {
-    mlt_assert(buffer < 100000);
-    DEBUG_g_buffers[buffer] = 0;
+    #if MILTON_DEBUG
+        if ( buffer < array_count(DEBUG_g_buffers) ) {
+            DEBUG_g_buffers[buffer] = 0;
+        }
+    #endif
 }
 
 static void
 DEBUG_gl_validate_buffer(GLuint buffer)
 {
-    mlt_assert(buffer < 100000);
-    mlt_assert(DEBUG_g_buffers[buffer]);
+    #if MILTON_DEBUG
+        if ( buffer < array_count(DEBUG_g_buffers) ) {
+            mlt_assert(DEBUG_g_buffers[buffer]);
+        }
+    #endif
+}
+
+static void
+clear_gl_errors()
+{
+    for ( int i = 0; i < 100 && glGetError() != GL_NO_ERROR; ++i ) {}
 }
 
 static void
@@ -511,17 +527,6 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker)
 
         gl::link_program(r->stroke_program, objs, array_count(objs));
     }
-    // Stroke eraser
-    {
-        GLuint objs[2];
-        objs[0] = stroke_vs;
-        objs[1] = gl::compile_shader(g_stroke_eraser_f, GL_FRAGMENT_SHADER);
-
-        r->stroke_eraser_program = glCreateProgram();
-        gl::link_program(r->stroke_eraser_program, objs, array_count(objs));
-
-        gl::set_uniform_i(r->stroke_eraser_program, "u_canvas", 0);
-    }
     // Stroke info program
     {
         GLuint objs[2];
@@ -622,6 +627,11 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker)
 
         gl::link_program(r->postproc_program, objs, array_count(objs));
         gl::set_uniform_i(r->postproc_program, "u_canvas", 0);
+
+        r->postproc_transparent_program = glCreateProgram();
+        objs[1] = gl::compile_shader(g_postproc_f, GL_FRAGMENT_SHADER, "", "#define MILTON_TRANSPARENT 1\n");
+        gl::link_program(r->postproc_transparent_program, objs, array_count(objs));
+        gl::set_uniform_i(r->postproc_transparent_program, "u_canvas", 0);
     }
     {
         r->blur_program = glCreateProgram();
@@ -646,7 +656,7 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker)
     // Framebuffer object for canvas. Layer buffer
     {
         r->canvas_texture = gl::new_color_texture(view->screen_size.w, view->screen_size.h);
-        r->eraser_texture = gl::new_color_texture(view->screen_size.w, view->screen_size.h);
+        r->effects_texture = gl::new_color_texture(view->screen_size.w, view->screen_size.h);
 
         glGenTextures(1, &r->helper_texture);
 
@@ -686,7 +696,7 @@ gpu_resize(RenderBackend* r, CanvasView* view)
     r->width = view->screen_size.w;
     r->height = view->screen_size.h;
 
-    gl::resize_color_texture(r->eraser_texture, r->width, r->height);
+    gl::resize_color_texture(r->effects_texture, r->width, r->height);
     gl::resize_color_texture(r->canvas_texture, r->width, r->height);
     gl::resize_color_texture(r->helper_texture, r->width, r->height);
     gl::resize_color_texture(r->stroke_info_texture, r->width, r->height);
@@ -700,12 +710,11 @@ gpu_reset_render_flags(RenderBackend* r, int flags)
 }
 
 void
-gpu_update_scale(RenderBackend* r, i32 scale)
+gpu_update_scale(RenderBackend* r, f32 scale)
 {
     r->scale = scale;
     GLuint ps[] = {
         r->stroke_program,
-        r->stroke_eraser_program,
         r->stroke_info_program,
         r->stroke_fill_program_pressure,
         r->stroke_fill_program_pressure_distance,
@@ -713,7 +722,7 @@ gpu_update_scale(RenderBackend* r, i32 scale)
         r->stroke_clear_program,
     };
     for (sz i = 0; i < array_count(ps); ++i) {
-        gl::set_uniform_i(ps[i], "u_scale", scale);
+        gl::set_uniform_f(ps[i], "u_scale", scale);
     }
 }
 
@@ -838,7 +847,6 @@ set_screen_size(RenderBackend* r, float* fscreen)
 {
     GLuint programs[] = {
         r->stroke_program,
-        r->stroke_eraser_program,
         r->stroke_info_program,
         r->stroke_fill_program_pressure,
         r->stroke_fill_program_pressure_distance,
@@ -849,6 +857,7 @@ set_screen_size(RenderBackend* r, float* fscreen)
         r->exporter_program,
         r->picker_program,
         r->postproc_program,
+        r->postproc_transparent_program,
         r->blur_program,
     };
     for ( u64 pi = 0; pi < array_count(programs); ++pi ) {
@@ -882,7 +891,6 @@ gpu_update_canvas(RenderBackend* r, CanvasState* canvas, CanvasView* view)
 
     GLuint ps[] = {
         r->stroke_program,
-        r->stroke_eraser_program,
         r->stroke_info_program,
         r->stroke_fill_program_pressure,
         r->stroke_fill_program_pressure_distance,
@@ -907,7 +915,7 @@ gpu_update_canvas(RenderBackend* r, CanvasState* canvas, CanvasView* view)
         gl::set_uniform_vec2i(ps[i], "u_zoom_center", 1, center.d);
     }
 
-    gpu_update_scale(r, view->scale);
+    gpu_update_scale(r, (f32)view->scale);
     float fscreen[] = { (float)view->screen_size.x, (float)view->screen_size.y };
     set_screen_size(r, fscreen);
 }
@@ -922,9 +930,6 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
         render_element = arena_alloc_elem(arena, RenderElement);
         *p_render_element = render_element;
     }
-
-    r->stroke_z = (r->stroke_z + 1) % (MAX_DEPTH_VALUE-1);
-    const i32 stroke_z = r->stroke_z + 1;
 
     if ( cook_option == CookStroke_NEW && render_element->vbo_stroke != 0 ) {
         // We already have our data cooked
@@ -952,6 +957,13 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             arena_pop(&scratch_arena);
         }
         else if ( npoints > 1 ) {
+            r->stroke_z += 1;
+            if ( r->stroke_z >= MAX_DEPTH_VALUE-1 ) {
+                r->stroke_z = 0;
+                r->stroke_z_wrapped = true;
+            }
+            const i32 stroke_z = r->stroke_z + 1;
+
             // 3 (triangle) *
             // 2 (two per segment) *
             // N-1 (segments per stroke)
@@ -1016,7 +1028,6 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
                     bounds[bounds_i++] = { max_x, min_y, (float)stroke_z };
                 } else {
                     // Points are different. Do a coordinate change for a tighter box.
-                    // Subtract before converting to float. Different points can have the same float values.
                     v2l delta = relative_j - relative_i;
                     v2f d = normalized(v2f{ (f32)delta.x, (f32)delta.y });
                     auto basis_change = [&d](v2f v) {
@@ -1231,15 +1242,16 @@ gpu_free_strokes(RenderBackend* r, CanvasState* canvas)
             }
         }
     }
+    gpu_free_strokes(canvas->stroke_graveyard.data, canvas->stroke_graveyard.count, r);
 }
 
-void
-gpu_clip_strokes_and_update(Arena* arena,
-                            RenderBackend* r,
-                            CanvasView* view,
-                            i64 scale,
-                            Layer* root_layer, Stroke* working_stroke,
-                            i32 x, i32 y, i32 w, i32 h, ClipFlags flags)
+static void
+clip_strokes_and_update(Arena* arena,
+                        RenderBackend* r,
+                        CanvasView* view,
+                        i64 scale,
+                        Layer* root_layer, Stroke* working_stroke,
+                        i32 x, i32 y, i32 w, i32 h, ClipFlags flags)
 {
     DArray<RenderElement>* clip_array = &r->clip_array;
 
@@ -1300,8 +1312,6 @@ gpu_clip_strokes_and_update(Arena* arena,
                                                 || screen_bounds.right  < bounds.left
                                                 || screen_bounds.bottom < bounds.top;
 
-                            // Don't multiply the sides to get the area. It overflows for strokes made
-                            // when zoomed out, and they would disappear.
                             b32 is_empty = bounds.right <= bounds.left || bounds.bottom <= bounds.top;
                             if ( !stroke_outside && !is_empty ) {
                                 gpu_cook_stroke(arena, r, s);
@@ -1352,6 +1362,24 @@ gpu_clip_strokes_and_update(Arena* arena,
             p->layer_alpha = l->alpha;
             p->effects = l->effects;
         }
+    }
+}
+
+void
+gpu_clip_strokes_and_update(Arena* arena,
+                            RenderBackend* r,
+                            CanvasView* view,
+                            i64 scale,
+                            CanvasState* canvas, Stroke* working_stroke,
+                            i32 x, i32 y, i32 w, i32 h, ClipFlags flags)
+{
+    clip_strokes_and_update(arena, r, view, scale, canvas->root_layer, working_stroke, x, y, w, h, flags);
+
+    if ( r->stroke_z_wrapped ) {
+        gpu_free_strokes(r, canvas);
+        r->stroke_z = 0;
+        clip_strokes_and_update(arena, r, view, scale, canvas->root_layer, working_stroke, x, y, w, h, flags);
+        r->stroke_z_wrapped = false;
     }
 }
 
@@ -1428,13 +1456,6 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
         glClearColor(0,0,0,0);
     }
 
-    glBindTexture(texture_target, r->eraser_texture);
-
-    glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target,
-                              r->eraser_texture, 0);
-
-    glClear(GL_COLOR_BUFFER_BIT);
-
     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target,
                               r->canvas_texture, 0);
 
@@ -1467,10 +1488,7 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
 
             GLuint layer_post_effects = layer_texture;
             {
-                // eraser_texture will be rewritten below with the
-                // contents of canvas_texture. We use it here for
-                // the layer effects.
-                GLuint out_texture = r->eraser_texture;
+                GLuint out_texture = r->effects_texture;
                 GLuint in_texture  = layer_texture;
                 glDisable(GL_BLEND);
                 glDisable(GL_DEPTH_TEST);
@@ -1486,10 +1504,8 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                         for (int blur_iter = 0; blur_iter < 3; ++blur_iter) {
                             // Box filter implementation uses the separable property.
                             // Apply horizontal pass and then vertical pass.
-                            int kernel_size = e->blur.kernel_size * e->blur.original_scale / r->scale;
-                            // Bigger kernels take too long to draw. They happen when zooming into a layer
-                            // that was blurred from far away.
-                            kernel_size = min(kernel_size, max(r->width, r->height));
+                            int kernel_size = (int)min((f32)e->blur.kernel_size * e->blur.original_scale / r->scale,
+                                                       (f32)max(r->width, r->height));
                             box_filter_pass(r, kernel_size, BoxFilterPass_VERTICAL);
                             swap(out_texture, in_texture);
                             glBindTexture(texture_target, in_texture);
@@ -1529,27 +1545,12 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                 glEnable(GL_DEPTH_TEST);
             }
 
-            // Copy canvas_texture's contents to the eraser_texture.
+            // Clear the layer texture.
             {
-                glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                                          texture_target, r->eraser_texture, 0);
-                glBindTexture(texture_target, r->canvas_texture);
-
-                glDisable(GL_BLEND);
-                glDisable(GL_DEPTH_TEST);
-
-                gpu_fill_with_texture(r);
-
-                // Clear the layer texture.
                 glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                           texture_target, layer_texture, 0);
                 glClearColor(0,0,0,0);
                 glClear(GL_COLOR_BUFFER_BIT);
-
-                glBindTexture(texture_target, r->eraser_texture);
-
-                glEnable(GL_DEPTH_TEST);
-                glEnable(GL_BLEND);
             }
         }
         // If this render element is not a layer, then it is a stroke.
@@ -1578,8 +1579,12 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
 
             if ( re->count > 0 ) {
                 if (re->flags & RenderElementFlags_ERASER) {
-                    glBindTexture(texture_target, r->eraser_texture);
-                    stroke_pass(re, r->stroke_eraser_program);
+                    RenderElement eraser = *re;
+                    eraser.color = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+                    glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+                    stroke_pass(&eraser, r->stroke_program);
+                    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 }
                 else if ( (re->flags & (RenderElementFlags_PRESSURE_TO_OPACITY | RenderElementFlags_DISTANCE_TO_OPACITY)) ) {
                     glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
@@ -1778,7 +1783,28 @@ gpu_render(RenderBackend* r,  i32 view_x, i32 view_y, i32 view_width, i32 view_h
     POP_GRAPHICS_GROUP(); // gpu_render
 }
 
-void
+static void
+flip_and_unpremultiply(u8* buffer, i32 w, i32 h)
+{
+    u32* pixels = (u32*)buffer;
+    for ( i64 j = 0; j < h / 2; ++j ) {
+        for ( i64 i = 0; i < w; ++i ) {
+            swap(pixels[j * w + i], pixels[(h - 1 - j) * w + i]);
+        }
+    }
+
+    for ( i64 i = 0; i < (i64)w * h; ++i ) {
+        u8* p = buffer + 4*i;
+        u32 a = p[3];
+        if ( a != 0 && a != 255 ) {
+            for ( int c = 0; c < 3; ++c ) {
+                p[c] = (u8)min((p[c] * 255u + a/2) / a, 255u);
+            }
+        }
+    }
+}
+
+b32
 gpu_render_to_buffer(Milton* milton, u8* buffer, i32 scale, i32 x, i32 y, i32 w, i32 h, f32 background_alpha)
 {
     CanvasView saved_view = *milton->view;
@@ -1792,78 +1818,95 @@ gpu_render_to_buffer(Milton* milton, u8* buffer, i32 scale, i32 x, i32 y, i32 w,
     i32 buf_w = w * scale;
     i32 buf_h = h * scale;
 
+    f64 export_scale = (f64)view->scale / scale;
+
     v2i center = milton->view->screen_size / 2;
-    v2i pan_delta = v2i{x + (w / 2), y + (h / 2)} - center;
 
     milton_set_zoom_at_point(milton, center);
 
-    f32 cos_angle = cosf(milton->view->angle);
-    f32 sin_angle = sinf(milton->view->angle);
+    milton->view->zoom_center = v2i{buf_w, buf_h} / 2;
 
-    v2f pan_delta_rotated = v2f{pan_delta.x * cos_angle - pan_delta.y * sin_angle, pan_delta.y * cos_angle + pan_delta.x * sin_angle };
+    {
+        f64 cos_angle = cos((f64)view->angle);
+        f64 sin_angle = sin((f64)view->angle);
 
-    milton->view->pan_center =
-        milton->view->pan_center + v2f_to_v2l(pan_delta_rotated)*milton->view->scale;
+        f64 dx = (f64)(x - center.x)*view->scale + view->zoom_center.x*export_scale;
+        f64 dy = (f64)(y - center.y)*view->scale + view->zoom_center.y*export_scale;
+
+        view->pan_center.x += (i64)round(dx*cos_angle - dy*sin_angle);
+        view->pan_center.y += (i64)round(dy*cos_angle + dx*sin_angle);
+    }
 
     milton->view->screen_size = v2i{buf_w, buf_h};
     r->width = buf_w;
     r->height = buf_h;
 
-    milton->view->zoom_center = milton->view->screen_size / 2;
-    if ( scale > 1 ) {
-        milton->view->scale = (i32)ceill(((f32)milton->view->scale / (f32)scale));
+    milton->view->scale = (i32)ceil(export_scale);
+
+    clear_gl_errors();
+
+    GLint max_texture_size = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size);
+
+    b32 ok = buf_w <= max_texture_size && buf_h <= max_texture_size;
+
+    if ( ok ) {
+        gpu_resize(r, view);
+
+        glBindFramebufferEXT(GL_FRAMEBUFFER, r->fbo);
+        ok = glGetError() == GL_NO_ERROR
+             && glCheckFramebufferStatusEXT(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     }
 
-    gpu_resize(r, view);
-    gpu_update_canvas(r, milton->canvas, view);
+    if ( ok ) {
+        gpu_update_canvas(r, milton->canvas, view);
+        gpu_update_scale(r, (f32)export_scale);
 
-    // TODO: Check for out-of-memory errors.
+        mlt_assert(buf_w == r->width);
+        mlt_assert(buf_h == r->height);
 
-    mlt_assert(buf_w == r->width);
-    mlt_assert(buf_h == r->height);
+        glViewport(0, 0, buf_w, buf_h);
+        glScissor(0, 0, buf_w, buf_h);
+        gpu_clip_strokes_and_update(&milton->root_arena, r, milton->view, milton->view->scale, milton->canvas,
+                                    &milton->working_stroke, 0, 0, buf_w, buf_h);
 
-    glViewport(0, 0, buf_w, buf_h);
-    glScissor(0, 0, buf_w, buf_h);
-    gpu_clip_strokes_and_update(&milton->root_arena, r, milton->view, milton->view->scale, milton->canvas->root_layer,
-                                &milton->working_stroke, 0, 0, buf_w, buf_h);
+        gpu_render_canvas(r, 0, 0, buf_w, buf_h, background_alpha);
 
-    gpu_render_canvas(r, 0, 0, buf_w, buf_h, background_alpha);
+        // Post processing
+        GLuint postproc_program = background_alpha == 1.0f ? r->postproc_program : r->postproc_transparent_program;
 
-    // Post processing
-    gl::use_program(r->postproc_program);
-    glBindTexture(GL_TEXTURE_2D, r->canvas_texture);
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
 
-    GLint loc = glGetAttribLocation(r->postproc_program, "a_position");
-    if ( loc >= 0 ) {
-        DEBUG_gl_validate_buffer(r->vbo_screen_quad);
-        glBindBuffer(GL_ARRAY_BUFFER, r->vbo_screen_quad);
-        glVertexAttribPointer((GLuint)loc, 2, GL_FLOAT, GL_FALSE, 0, 0);
-        glEnableVertexAttribArray((GLuint)loc);
+        gl::use_program(postproc_program);
+        glBindTexture(GL_TEXTURE_2D, r->canvas_texture);
 
-        glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
-    }
+        GLint loc = glGetAttribLocation(postproc_program, "a_position");
+        if ( loc >= 0 ) {
+            DEBUG_gl_validate_buffer(r->vbo_screen_quad);
+            glBindBuffer(GL_ARRAY_BUFFER, r->vbo_screen_quad);
+            glVertexAttribPointer((GLuint)loc, 2, GL_FLOAT, GL_FALSE, 0, 0);
+            glEnableVertexAttribArray((GLuint)loc);
 
-    glEnable(GL_DEPTH_TEST);
+            glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+        }
 
-    // Read onto buffer
-    glReadPixels(0,0,
-                 buf_w, buf_h,
-                 GL_RGBA,
-                 GL_UNSIGNED_BYTE,
-                 (GLvoid*)buffer);
+        glEnable(GL_BLEND);
+        glEnable(GL_DEPTH_TEST);
 
-    {  // Flip texture
-        u32* pixels = (u32*)buffer;
-        for ( i64 j = 0; j < buf_h / 2; ++j ) {
-            for ( i64 i = 0; i < buf_w; ++i ) {
-                i64 idx_up = j * buf_w + i;
-                i64 j_down = buf_h - 1 - j;
-                i64 idx_down = j_down * buf_w + i;
-                // Swap
-                u32 pixel = pixels[idx_down];
-                pixels[idx_down] = pixels[idx_up];
-                pixels[idx_up] = pixel;
-            }
+        clear_gl_errors();
+
+        // Read onto buffer
+        glReadPixels(0,0,
+                     buf_w, buf_h,
+                     GL_RGBA,
+                     GL_UNSIGNED_BYTE,
+                     (GLvoid*)buffer);
+
+        ok = glGetError() == GL_NO_ERROR;
+
+        if ( ok ) {
+            flip_and_unpremultiply(buffer, buf_w, buf_h);
         }
     }
 
@@ -1881,10 +1924,12 @@ gpu_render_to_buffer(Milton* milton, u8* buffer, i32 scale, i32 x, i32 y, i32 w,
 
     // Re-render
     gpu_clip_strokes_and_update(&milton->root_arena,
-                                r, milton->view, milton->view->scale, milton->canvas->root_layer,
+                                r, milton->view, milton->view->scale, milton->canvas,
                                 &milton->working_stroke, 0, 0, r->width,
                                 r->height);
     gpu_render(r, 0, 0, r->width, r->height);
+
+    return ok;
 }
 
 void

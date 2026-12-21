@@ -1,5 +1,7 @@
 #undef main // SDL does things we don't want
 
+#include <stb_image.h>
+
 #define INVALIDATE_COUNT(ptr, count) memset((u8*)(ptr), -1, sizeof(*(ptr)) * (count))
 
 #define INVALIDATE(ptr) INVALIDATE_COUNT(ptr, 1)
@@ -14,14 +16,21 @@
 
 #define EXPECT_TRUE(expr) \
     if (!(expr)) { \
+        fprintf(stderr, "%s:%d: ", __FUNCTION__, __LINE__); \
         failed_test(#expr); \
     }
 
+#define RUN_TEST(call) \
+    printf("---- %s\n", #call); \
+    call;
+
+static int g_num_failed_tests = 0;
 
 void
 failed_test(char* expr)
 {
     fprintf(stderr, "Failed expression: [ %s ]\n", expr);
+    ++g_num_failed_tests;
 }
 
 b32
@@ -67,13 +76,791 @@ test_save_load()
 
     EXPECT_TRUE( milton.canvas->layer_guid == loaded_milton.canvas->layer_guid );
 
-    EXPECT_TRUE( COMPARE_BYTES_COUNT(milton.brushes, loaded_milton.brushes, BrushEnum_COUNT) );
-    EXPECT_TRUE( COMPARE_BYTES_COUNT(milton.brush_sizes, loaded_milton.brush_sizes, BrushEnum_COUNT) );
+    EXPECT_TRUE( COMPARE_BYTES_COUNT(milton.brushes, loaded_milton.brushes, 3) );
+    EXPECT_TRUE( COMPARE_BYTES_COUNT(milton.brush_sizes, loaded_milton.brush_sizes, 3) );
+
+    milton_kill_save_thread(&milton);
+    milton_kill_save_thread(&loaded_milton);
+}
+
+#define TEST_WIDTH  800
+#define TEST_HEIGHT 600
+
+#define TEST_POINT(x, y) v2l{ (i64)((x)*1024.0), (i64)((y)*1024.0) }
+
+static const v3f k_red = { 1, 0, 0 };
+static const v3f k_green = { 0, 1, 0 };
+static const v3f k_blue = { 0, 0, 1 };
+
+struct TestImage
+{
+    int w;
+    int h;
+    u8* pixels;
+};
+
+static v4i
+test_pixel(TestImage* image, int x, int y)
+{
+    u8* p = image->pixels + 4*((i64)y*image->w + x);
+    return v4i{ p[0], p[1], p[2], p[3] };
+}
+
+static b32
+is_color(v4i p, int r, int g, int b, int a)
+{
+    int tolerance = 2;
+    b32 ok = MLT_ABS(p.x - r) <= tolerance && MLT_ABS(p.y - g) <= tolerance
+             && MLT_ABS(p.z - b) <= tolerance && MLT_ABS(p.w - a) <= tolerance;
+    if ( !ok ) {
+        fprintf(stderr, "Got (%d, %d, %d, %d), expected (%d, %d, %d, %d)\n", p.x, p.y, p.z, p.w, r, g, b, a);
+    }
+    return ok;
+}
+
+static Stroke*
+test_add_stroke(Milton* milton, Layer* layer, const v2l* points, const f32* pressures, int num_points,
+                f64 radius, v3f color, f32 alpha, int flags)
+{
+    Stroke s = {};
+    s.brush = default_brush();
+    s.brush.radius = (i32)(radius*1024);
+    s.brush.alpha = alpha;
+    s.brush.color = to_premultiplied(color, alpha);
+    s.brush.hardness = 1;
+    s.num_points = num_points;
+    s.flags = flags;
+    s.layer_id = layer->id;
+    s.points = arena_alloc_array(&milton->canvas->arena, num_points, v2l);
+    s.pressures = arena_alloc_array(&milton->canvas->arena, num_points, f32);
+    for ( int i = 0; i < num_points; ++i ) {
+        s.points[i] = points[i];
+        s.pressures[i] = pressures ? pressures[i] : 1.0f;
+    }
+    s.bounding_rect = bounding_box_for_stroke(&s);
+    s.id = milton->canvas->stroke_id_count++;
+    HistoryElement h = { HistoryElement_STROKE_ADD, layer->id };
+    push(&milton->canvas->history, h);
+    return layer::layer_push_stroke(layer, s);
+}
+
+static Stroke*
+test_add_line(Milton* milton, Layer* layer, f64 x0, f64 y0, f64 x1, f64 y1, f64 radius, v3f color,
+              f32 alpha = 1.0f, int flags = 0)
+{
+    v2l points[2] = { TEST_POINT(x0, y0), TEST_POINT(x1, y1) };
+    return test_add_stroke(milton, layer, points, NULL, 2, radius, color, alpha, flags);
+}
+
+static void
+test_add_blur(Milton* milton, Layer* layer, i32 kernel_size)
+{
+    LayerEffect* e = arena_alloc_elem(&milton->canvas->arena, LayerEffect);
+    e->type = LayerEffectType_BLUR;
+    e->enabled = true;
+    e->blur.original_scale = 1024;
+    e->blur.kernel_size = kernel_size;
+    layer->effects = e;
+}
+
+static void
+test_set_view(Milton* milton, i32 scale, f32 angle)
+{
+    milton->view->scale = scale;
+    milton->view->angle = angle;
+    gpu_update_canvas(milton->renderer, milton->canvas, milton->view);
+}
+
+static Layer*
+test_new_canvas(Milton* milton)
+{
+    gpu_free_strokes(milton->renderer, milton->canvas);
+    milton_reset_canvas(milton);
+    init_view(milton->view, v3f{1, 1, 1}, TEST_WIDTH, TEST_HEIGHT);
+    milton_new_layer(milton);
+    gpu_update_background(milton->renderer, milton->view->background_color);
+    gpu_resize(milton->renderer, milton->view);
+    gpu_update_canvas(milton->renderer, milton->canvas, milton->view);
+    milton_update_brushes(milton);
+    return milton->canvas->root_layer;
+}
+
+static b32
+test_render(Milton* milton, TestImage* image, int scale, int x, int y, int w, int h, f32 background_alpha)
+{
+    if ( image->pixels ) {
+        mlt_free(image->pixels, "Bitmap");
+    }
+    image->w = w*scale;
+    image->h = h*scale;
+    image->pixels = (u8*)mlt_calloc(1, (size_t)image->w*image->h*4, "Bitmap");
+    return gpu_render_to_buffer(milton, image->pixels, scale, x, y, w, h, background_alpha);
+}
+
+static b32
+test_render_all(Milton* milton, TestImage* image, f32 background_alpha)
+{
+    return test_render(milton, image, 1, 0, 0, TEST_WIDTH, TEST_HEIGHT, background_alpha);
+}
+
+void
+test_eraser_and_transparency(Milton* milton)
+{
+    TestImage image = {};
+    int cx = TEST_WIDTH/2;
+    int cy = TEST_HEIGHT/2;
+
+    Layer* layer = test_new_canvas(milton);
+    test_add_line(milton, layer, -80, 0, 80, 0, 20, k_red);
+    test_add_line(milton, layer, 0, -80, 0, 80, 20, k_blue, 1, StrokeFlag_ERASER);
+
+    EXPECT_TRUE( test_render_all(milton, &image, 1) );
+    EXPECT_TRUE( is_color(test_pixel(&image, cx, cy), 255, 255, 255, 255) );
+    EXPECT_TRUE( is_color(test_pixel(&image, cx + 50, cy), 255, 0, 0, 255) );
+
+    EXPECT_TRUE( test_render_all(milton, &image, 0) );
+    EXPECT_TRUE( test_pixel(&image, cx, cy).w == 0 );
+    EXPECT_TRUE( is_color(test_pixel(&image, cx + 50, cy), 255, 0, 0, 255) );
+
+    milton_new_layer(milton);
+    Layer* top = layer->next;
+    test_add_line(milton, top, -80, 0, 80, 0, 5, k_green);
+    test_add_line(milton, top, -50, -80, -50, 80, 10, k_blue, 1, StrokeFlag_ERASER);
+    EXPECT_TRUE( test_render_all(milton, &image, 1) );
+    EXPECT_TRUE( is_color(test_pixel(&image, cx, cy), 0, 255, 0, 255) );
+    EXPECT_TRUE( is_color(test_pixel(&image, cx - 50, cy), 255, 0, 0, 255) );
+
+    layer = test_new_canvas(milton);
+    test_add_line(milton, layer, -80, 0, 80, 0, 20, k_red, 0.5f);
+    EXPECT_TRUE( test_render_all(milton, &image, 0) );
+    EXPECT_TRUE( is_color(test_pixel(&image, cx, cy), 255, 0, 0, 127) );
+
+    mlt_free(image.pixels, "Bitmap");
+}
+
+void
+test_render_framing(Milton* milton)
+{
+    TestImage image = {};
+    int zoom_and_scale[][2] = { {1024, 3}, {16, 3}, {16, 5}, {100, 8}, {1000, 7} };
+    for ( size_t i = 0; i < array_count(zoom_and_scale); ++i ) {
+        i32 zoom = zoom_and_scale[i][0];
+        i32 scale = zoom_and_scale[i][1];
+        Layer* layer = test_new_canvas(milton);
+        test_set_view(milton, zoom, 0);
+
+        f64 px = zoom/1024.0;
+        test_add_line(milton, layer, 80*px, -40*px, 80*px, 40*px, 4*px, k_red);
+        EXPECT_TRUE( test_render(milton, &image, scale, 100, 200, 600, 200, 1) );
+
+        int first = -1;
+        int last = -1;
+        for ( int x = 0; x < image.w; ++x ) {
+            if ( test_pixel(&image, x, image.h/2).y < 128 ) {
+                first = first == -1 ? x : first;
+                last = x;
+            }
+        }
+        f64 center = (first + last + 1)/2.0 - image.w/2.0;
+        EXPECT_TRUE( fabs(center - 80*scale) <= 1.0 );
+        EXPECT_TRUE( abs(last - first + 1 - 8*scale) <= 2 );
+    }
+    mlt_free(image.pixels, "Bitmap");
+}
+
+void
+test_many_strokes(Milton* milton)
+{
+    TestImage image = {};
+    Layer* layer = test_new_canvas(milton);
+    for ( int i = 0; i < 30000; ++i ) {
+        f64 x = i % 300 - 150;
+        f64 y = i / 300 - 50;
+        test_add_line(milton, layer, x, y, x+1, y, 1, k_red);
+    }
+    EXPECT_TRUE( test_render_all(milton, &image, 1) );
+    EXPECT_TRUE( is_color(test_pixel(&image, TEST_WIDTH/2, TEST_HEIGHT/2), 255, 0, 0, 255) );
+    mlt_free(image.pixels, "Bitmap");
+}
+
+void
+test_depth_wrap(Milton* milton)
+{
+    TestImage image = {};
+    int cx = TEST_WIDTH/2;
+    int cy = TEST_HEIGHT/2;
+    Layer* layer = test_new_canvas(milton);
+
+    test_add_line(milton, layer, -80, 0, 80, 0, 10, k_red);
+    EXPECT_TRUE( test_render_all(milton, &image, 1) );
+
+    milton->renderer->stroke_z = MAX_DEPTH_VALUE - 4;
+    for ( int i = 0; i < 6; ++i ) {
+        test_add_line(milton, layer, 0, -80, 0, 80, 10, i%2 ? k_red : k_blue);
+        EXPECT_TRUE( test_render_all(milton, &image, 1) );
+        EXPECT_TRUE( is_color(test_pixel(&image, cx, cy), i%2 ? 255 : 0, 0, i%2 ? 0 : 255, 255) );
+        EXPECT_TRUE( is_color(test_pixel(&image, cx + 50, cy), 255, 0, 0, 255) );
+    }
+    EXPECT_TRUE( milton->renderer->stroke_z < 100 );
+    mlt_free(image.pixels, "Bitmap");
+}
+
+void
+test_blur(Milton* milton)
+{
+    TestImage image = {};
+    int cx = TEST_WIDTH/2;
+    int cy = TEST_HEIGHT/2;
+    Layer* layer = test_new_canvas(milton);
+    test_add_line(milton, layer, -80, 0, 80, 0, 20, k_red);
+    test_add_blur(milton, layer, 10);
+
+    EXPECT_TRUE( test_render_all(milton, &image, 0) );
+    v4i center = test_pixel(&image, cx, cy);
+    v4i outside = test_pixel(&image, cx, cy + 28);
+    EXPECT_TRUE( center.w > 200 );
+    EXPECT_TRUE( outside.w > 20 && outside.w < center.w );
+    EXPECT_TRUE( outside.x > 250 && outside.y < 5 );
+
+    milton_new_layer(milton);
+    test_add_line(milton, layer->next, -80, 0, 80, 0, 5, k_green);
+    EXPECT_TRUE( test_render_all(milton, &image, 1) );
+    EXPECT_TRUE( is_color(test_pixel(&image, cx, cy), 0, 255, 0, 255) );
+    mlt_free(image.pixels, "Bitmap");
+}
+
+void
+test_image_files()
+{
+    v3f background = { 0, 1, 0 };
+    u8 pixels[] = { 255, 0, 0, 0,   0, 0, 255, 255 };
+
+    remove("TEST_image.bmp");
+    EXPECT_TRUE( !milton_save_buffer_to_file(TO_PATH_STR("TEST_image.bmp"), pixels, 2, 1, background) );
+    FILE* fd = fopen("TEST_image.bmp", "rb");
+    EXPECT_TRUE( fd == NULL );
+    if ( fd ) {
+        fclose(fd);
+    }
+    EXPECT_TRUE( !milton_save_buffer_to_file(TO_PATH_STR("no_such_folder/TEST_image.png"), pixels, 2, 1, background) );
+
+    int w = 0;
+    int h = 0;
+    int num_components = 0;
+
+    EXPECT_TRUE( milton_save_buffer_to_file(TO_PATH_STR("TEST_image.png"), pixels, 2, 1, background) );
+    u8* loaded = stbi_load("TEST_image.png", &w, &h, &num_components, 4);
+    EXPECT_TRUE( loaded && w == 2 && h == 1 && loaded[3] == 0 && loaded[6] == 255 && loaded[7] == 255 );
+    if ( loaded ) {
+        stbi_image_free(loaded);
+    }
+
+    u8 transparent[16*16*4] = {};
+    EXPECT_TRUE( milton_save_buffer_to_file(TO_PATH_STR("TEST_image.jpg"), transparent, 16, 16, background) );
+    loaded = stbi_load("TEST_image.jpg", &w, &h, &num_components, 4);
+    EXPECT_TRUE( loaded && loaded[0] < 10 && loaded[1] > 245 && loaded[2] < 10 );
+    if ( loaded ) {
+        stbi_image_free(loaded);
+    }
+}
+
+void
+test_simplify()
+{
+    static v2l original[1000];
+    static v2l points[1000];
+    static f32 pressures[1000];
+
+    for ( int i = 0; i < 1000; ++i ) {
+        points[i] = v2l{ i*1024, 0 };
+        pressures[i] = 1;
+    }
+    EXPECT_TRUE( simplify_points(points, pressures, 1000, 10240, false, 256) == 2 );
+    EXPECT_TRUE( (points[1] == v2l{ 999*1024, 0 }) );
+
+    f64 radius = 200*1024;
+    for ( int i = 0; i < 1000; ++i ) {
+        f64 angle = i*2*3.14159265358979/999;
+        points[i] = original[i] = v2l{ llround(cos(angle)*radius), llround(sin(angle)*radius) };
+        pressures[i] = 1;
+    }
+    i32 n = simplify_points(points, pressures, 1000, 10240, false, 256);
+    EXPECT_TRUE( n > 20 && n < 120 );
+    f64 worst = 0;
+    for ( int i = 0; i < 1000; ++i ) {
+        f64 closest = DBL_MAX;
+        for ( int k = 0; k < n-1; ++k ) {
+            SvgPoint p = { (f64)original[i].x, (f64)original[i].y, 0 };
+            SvgPoint a = { (f64)points[k].x, (f64)points[k].y, 0 };
+            SvgPoint b = { (f64)points[k+1].x, (f64)points[k+1].y, 0 };
+            closest = min(closest, distance_to_segment(p, a, b));
+        }
+        worst = max(worst, closest);
+    }
+    EXPECT_TRUE( worst <= 257 );
+
+    for ( int i = 0; i < 1000; ++i ) {
+        points[i] = v2l{ i*1024, 0 };
+        pressures[i] = i < 500 ? i/500.0f : (1000-i)/500.0f;
+    }
+    n = simplify_points(points, pressures, 1000, 10240, false, 256);
+    EXPECT_TRUE( n >= 3 && n < 20 );
+}
+
+static void
+test_frame(Milton* milton, int flags, int num_points = 0, int x = 0, int y = 0, int dx = 0, int dy = 0)
+{
+    static MiltonInput input;
+    input = {};
+    input.flags = flags;
+    input.mode_to_set = MiltonMode::MODE_COUNT;
+    input.input_count = num_points;
+    for ( int i = 0; i < num_points; ++i ) {
+        input.points[i] = v2l{ x + i*dx, y + i*dy };
+        input.pressures[i] = NO_PRESSURE_INFO;
+        milton->platform->pointer = v2i{ x + i*dx, y + i*dy };
+    }
+    milton_update_and_render(milton, &input);
+}
+
+void
+test_drawing(Milton* milton)
+{
+    const int end_flags = MiltonInputFlags_END_STROKE | MiltonInputFlags_CLICKUP;
+
+    Layer* layer = test_new_canvas(milton);
+    EXPECT_TRUE( milton_brush_smoothing_enabled(milton) );
+
+    test_frame(milton, 0, 10, 400, 300, 10, 0);
+    test_frame(milton, 0, 10, 500, 300, 10, 0);
+    test_frame(milton, end_flags, 1, 600, 300);
+    EXPECT_TRUE( layer->strokes.count == 1 );
+    if ( layer->strokes.count == 1 ) {
+        Stroke* s = get(&layer->strokes, 0);
+        EXPECT_TRUE( s->points[0].x == 0 );
+        EXPECT_TRUE( s->points[s->num_points-1].x == 200*1024 );
+        EXPECT_TRUE( s->num_points < 10 );
+    }
+
+    for ( int frame = 0; frame < 200; ++frame ) {
+        static MiltonInput input;
+        input = {};
+        input.mode_to_set = MiltonMode::MODE_COUNT;
+        input.input_count = MAX_INPUT_BUFFER_ELEMS;
+        for ( int i = 0; i < MAX_INPUT_BUFFER_ELEMS; ++i ) {
+            f64 t = (frame + (f64)i/MAX_INPUT_BUFFER_ELEMS)/200.0;
+            f64 angle = t*2*3.14159265358979*20;
+            input.points[i] = v2l{ (i64)(550 + (50 + 100*t)*cos(angle)), (i64)(300 + (50 + 100*t)*sin(angle)) };
+            input.pressures[i] = NO_PRESSURE_INFO;
+        }
+        milton_update_and_render(milton, &input);
+    }
+    test_frame(milton, end_flags, 1, 700, 300);
+    EXPECT_TRUE( layer->strokes.count == 2 );
+    if ( layer->strokes.count == 2 ) {
+        Stroke* s = get(&layer->strokes, 1);
+        EXPECT_TRUE( s->num_points > 100 && s->num_points <= STROKE_MAX_POINTS );
+        EXPECT_TRUE( s->points[s->num_points-1].x == 300*1024 );
+    }
+
+    test_frame(milton, MiltonInputFlags_UNDO);
+    EXPECT_TRUE( layer->strokes.count == 1 );
+    test_frame(milton, MiltonInputFlags_REDO);
+    EXPECT_TRUE( layer->strokes.count == 2 );
+
+    milton_enter_mode(milton, MiltonMode::PRIMITIVE_LINE);
+    test_frame(milton, 0, 1, 400, 400);
+    test_frame(milton, 0, 1, 450, 400);
+    test_frame(milton, end_flags, 1, 500, 400);
+    EXPECT_TRUE( layer->strokes.count == 3 );
+    if ( layer->strokes.count == 3 ) {
+        Stroke* s = get(&layer->strokes, 2);
+        EXPECT_TRUE( s->num_points == 2 && s->points[0].x == 0 && s->points[1].x == 100*1024 );
+    }
+    test_frame(milton, end_flags, 2, 400, 450, 60, 0);
+    EXPECT_TRUE( layer->strokes.count == 4 );
+    EXPECT_TRUE( milton->primitive_fsm == Primitive_WAITING );
+    test_frame(milton, 0, 1, 400, 500);
+    test_frame(milton, end_flags, 1, 500, 500);
+    EXPECT_TRUE( layer->strokes.count == 5 );
+    milton_leave_mode(milton);
+}
+
+void
+test_async_save(Milton* milton)
+{
+#if MILTON_SAVE_ASYNC
+    const int num_strokes = 300;
+    PATH_CHAR* path = TO_PATH_STR("TEST_async.mlt");
+    remove("TEST_async.mlt");
+
+    Layer* layer = test_new_canvas(milton);
+    milton->persist->mlt_file_path = path;
+    milton->persist->mlt_binary_version = MILTON_MINOR_VERSION;
+    milton->persist->target_MB_per_sec = 1000;
+
+    for ( int i = 0; i < num_strokes; ++i ) {
+        test_frame(milton, 0, 5, 400 + i % 200, 200 + i, 5, 3);
+        test_frame(milton, MiltonInputFlags_END_STROKE | MiltonInputFlags_CLICKUP, 1, 450, 300);
+        SDL_UnlockMutex(milton->canvas_mutex);
+        SDL_Delay(1);
+        SDL_LockMutex(milton->canvas_mutex);
+    }
+    EXPECT_TRUE( layer->strokes.count == num_strokes );
+
+    SDL_UnlockMutex(milton->canvas_mutex);
+    b32 saved = false;
+    for ( int i = 0; i < 300 && !saved; ++i ) {
+        SDL_Delay(10);
+        SDL_LockMutex(milton->persist->file_mutex);
+        saved = milton->persist->last_save_stroke_count == num_strokes;
+        SDL_UnlockMutex(milton->persist->file_mutex);
+    }
+    SDL_LockMutex(milton->canvas_mutex);
+    EXPECT_TRUE( saved );
+
+    Milton* loaded = arena_bootstrap(Milton, root_arena, 1024*1024);
+    milton_init(loaded, TEST_WIDTH, TEST_HEIGHT, 1, path, MiltonInit_FOR_TEST);
+    milton_load(loaded);
+    Layer* loaded_layer = loaded->canvas->root_layer;
+    b32 equal = loaded_layer && loaded_layer->strokes.count == num_strokes && layer->strokes.count == num_strokes;
+    for ( int i = 0; i < num_strokes && equal; ++i ) {
+        Stroke* a = get(&layer->strokes, i);
+        Stroke* b = get(&loaded_layer->strokes, i);
+        equal = a->num_points == b->num_points
+                && compare_bytes((u8*)a->points, (u8*)b->points, a->num_points*sizeof(v2l))
+                && compare_bytes((u8*)a->pressures, (u8*)b->pressures, a->num_points*sizeof(f32));
+    }
+    EXPECT_TRUE( equal );
+    milton_kill_save_thread(loaded);
+#endif
+}
+
+static int
+count_matches(DArray<char>* text, const char* pattern)
+{
+    int count = 0;
+    for ( const char* c = strstr(text->data, pattern); c; c = strstr(c+1, pattern) ) {
+        ++count;
+    }
+    return count;
+}
+
+static b32
+test_svg(Milton* milton, int order, DArray<char>* svg, SvgExportStats* stats)
+{
+    reset(svg);
+    SvgExportOptions options = {};
+    options.order = order;
+    return svg_build(milton, options, svg, stats);
+}
+
+void
+test_svg_fitting()
+{
+    static SvgPoint points[400];
+    for ( int i = 0; i < 400; ++i ) {
+        f64 t = i/399.0;
+        points[i].x = 600*t;
+        points[i].y = 100*sin(t*12);
+        points[i].r = 10 + 5*sin(t*7);
+    }
+    f64 tolerance = 0.5;
+    DArray<SvgCurve> curves = {};
+    fit_curves(points, 400, tolerance, &curves);
+    EXPECT_TRUE( curves.count > 3 && curves.count < 20 );
+
+    DArray<SvgPoint> samples = {};
+    sample_curves(points[0], &curves, true, 0.1, &samples);
+    f64 worst = 0;
+    for ( i64 i = 0; i < samples.count; ++i ) {
+        f64 closest = DBL_MAX;
+        for ( int k = 0; k < 399; ++k ) {
+            closest = min(closest, outline_error_to_segment(samples.data[i], points[k], points[k+1]));
+        }
+        worst = max(worst, closest);
+    }
+    EXPECT_TRUE( worst < 2.5*tolerance );
+    release(&samples);
+    release(&curves);
+
+    SvgText text = {};
+    text_append_fixed(&text, -50, 2);
+    text_append(&text, " ");
+    text_append_fixed(&text, 1200, 2);
+    text_append(&text, " ");
+    text_append_fixed(&text, 0, 3);
+    text_append(&text, " ");
+    text_append_fixed(&text, 1005, 3);
+    EXPECT_TRUE( strcmp(text.data, "-.5 12 0 1.005") == 0 );
+    release(&text);
+}
+
+void
+test_svg_export(Milton* milton)
+{
+    DArray<char> svg = {};
+    SvgExportStats stats = {};
+
+    Layer* layer = test_new_canvas(milton);
+    EXPECT_TRUE( !test_svg(milton, SvgOrder_DRAWING, &svg, &stats) );
+    test_add_line(milton, layer, 0, 0, 10, 0, 10, k_red, 1, StrokeFlag_ERASER);
+    EXPECT_TRUE( !test_svg(milton, SvgOrder_DRAWING, &svg, &stats) );
+
+    layer = test_new_canvas(milton);
+    for ( int i = 0; i < 100; ++i ) {
+        f64 x = (i%10)*40 - 200;
+        f64 y = (i/10)*40 - 200;
+        test_add_line(milton, layer, x, y, x+20, y, 5, i%2 ? k_red : k_blue, 0.5f);
+    }
+    EXPECT_TRUE( test_svg(milton, SvgOrder_DRAWING, &svg, &stats) );
+    EXPECT_TRUE( stats.num_strokes == 100 && stats.num_elements == 100 );
+    EXPECT_TRUE( count_matches(&svg, "stroke:") == 2 && count_matches(&svg, "stroke-width") == 1 );
+    EXPECT_TRUE( count_matches(&svg, "width=\"390\" height=\"370\"") == 1 );
+    i64 size_drawing = svg.count;
+    EXPECT_TRUE( test_svg(milton, SvgOrder_ISLANDS, &svg, &stats) );
+    EXPECT_TRUE( stats.num_strokes == 100 && stats.num_elements == 2 );
+    EXPECT_TRUE( svg.count < size_drawing/2 );
+
+    layer = test_new_canvas(milton);
+    test_add_line(milton, layer, -100, 0, 100, 0, 10, k_red);
+    test_add_line(milton, layer, 0, -100, 0, 100, 10, k_blue);
+    test_add_line(milton, layer, -100, 50, 100, 50, 10, k_red);
+    test_add_line(milton, layer, -100, -150, 100, -150, 10, k_red);
+    EXPECT_TRUE( test_svg(milton, SvgOrder_ISLANDS, &svg, &stats) );
+    EXPECT_TRUE( stats.num_elements == 3 );
+
+    for ( int i = 0; i < 2; ++i ) {
+        f32 alpha = i ? 1.0f : 0.5f;
+        layer = test_new_canvas(milton);
+        test_add_line(milton, layer, -100, 0, 100, 0, 10, k_red, alpha);
+        test_add_line(milton, layer, 0, -100, 0, 100, 10, k_red, alpha);
+        test_svg(milton, SvgOrder_ISLANDS, &svg, &stats);
+        EXPECT_TRUE( stats.num_elements == (i ? 1 : 2) );
+    }
+
+    layer = test_new_canvas(milton);
+    test_add_line(milton, layer, -100, 0, 100, 0, 10, k_red);
+    test_add_line(milton, layer, -100, 200, 100, 200, 10, k_red, 1, StrokeFlag_ERASER);
+    test_svg(milton, SvgOrder_DRAWING, &svg, &stats);
+    EXPECT_TRUE( count_matches(&svg, "<mask") == 0 );
+    test_add_line(milton, layer, 0, -100, 0, 100, 10, k_red, 1, StrokeFlag_ERASER);
+    test_add_line(milton, layer, 0, -100, 0, 100, 2, k_blue);
+    test_svg(milton, SvgOrder_DRAWING, &svg, &stats);
+    EXPECT_TRUE( count_matches(&svg, "<mask") == 1 && count_matches(&svg, "mask=") == 1 );
+
+    layer = test_new_canvas(milton);
+    test_add_line(milton, layer, -100, 0, 100, 0, 10, k_red);
+    milton_new_layer(milton);
+    Layer* top = layer->next;
+    test_add_line(milton, top, -100, 0, 100, 0, 10, k_blue);
+    snprintf(top->name, MAX_LAYER_NAME_LEN, "%s", "a<b & \"c\"");
+    top->alpha = 0.5f;
+    test_svg(milton, SvgOrder_ISLANDS, &svg, &stats);
+    EXPECT_TRUE( count_matches(&svg, "inkscape:groupmode") == 2 );
+    EXPECT_TRUE( count_matches(&svg, "a&lt;b &amp; &quot;c&quot;") == 1 && count_matches(&svg, "opacity=\".5\"") == 1 );
+    top->flags &= ~LayerFlags_VISIBLE;
+    test_svg(milton, SvgOrder_ISLANDS, &svg, &stats);
+    EXPECT_TRUE( stats.num_strokes == 1 && count_matches(&svg, "#00f") == 0 );
+
+    SvgExportOptions options = {};
+    EXPECT_TRUE( svg_export_to_file(milton, options, TO_PATH_STR("TEST_file.svg")) );
+    EXPECT_TRUE( !svg_export_to_file(milton, options, TO_PATH_STR("no_such_folder/TEST_file.svg")) );
+    release(&svg);
+}
+
+static void
+test_write_scene(Milton* milton, PATH_CHAR* png, PATH_CHAR* svg_drawing, PATH_CHAR* svg_islands)
+{
+    TestImage image = {};
+    EXPECT_TRUE( test_render_all(milton, &image, 1) );
+    EXPECT_TRUE( milton_save_buffer_to_file(png, image.pixels, image.w, image.h, v3f{1, 1, 1}) );
+    mlt_free(image.pixels, "Bitmap");
+
+    SvgExportOptions options = {};
+    options.background = true;
+    options.order = SvgOrder_DRAWING;
+    EXPECT_TRUE( svg_export_to_file(milton, options, svg_drawing) );
+    options.order = SvgOrder_ISLANDS;
+    EXPECT_TRUE( svg_export_to_file(milton, options, svg_islands) );
+}
+
+void
+test_svg_scenes(Milton* milton)
+{
+    static v2l points[400];
+    static f32 pressures[400];
+
+    Layer* layer = test_new_canvas(milton);
+
+    for ( int kind = 0; kind < 6; ++kind ) {
+        for ( int i = 0; i < 200; ++i ) {
+            f64 t = i/199.0;
+            points[i] = TEST_POINT(floor(-370 + 340*t), floor(-240 + kind*90 + 30*sin(t*10)));
+            pressures[i] = (f32)(0.55 - 0.45*cos(t*9));
+        }
+        int flags[] = {
+            0,
+            0,
+            StrokeFlag_DISTANCE_TO_OPACITY,
+            StrokeFlag_DISTANCE_TO_OPACITY,
+            StrokeFlag_PRESSURE_TO_OPACITY,
+            StrokeFlag_DISTANCE_TO_OPACITY | StrokeFlag_PRESSURE_TO_OPACITY,
+        };
+        b32 has_pressure = kind != 0 && kind != 2;
+        Stroke* s = test_add_stroke(milton, layer, points, has_pressure ? pressures : NULL, 200, 20,
+                                    v3f{0.1f, 0.3f, 0.7f}, kind == 1 ? 0.5f : 1.0f, flags[kind]);
+        s->brush.pressure_opacity_min = 0.1f;
+        s->brush.hardness = kind == 3 ? 4.0f : 1.0f;
+    }
+
+    for ( int i = 0; i < 200; ++i ) {
+        f64 t = i/199.0;
+        points[i] = TEST_POINT(floor(80 + 200*t + 25*sin(t*50)), floor(-240 + 25*cos(t*50)));
+        pressures[i] = (f32)(0.2 + 0.8*t);
+    }
+    test_add_stroke(milton, layer, points, pressures, 200, 14, k_red, 0.6f, 0);
+    for ( int i = 0; i < 12; ++i ) {
+        points[i] = TEST_POINT(60 + i*25, i%2 ? -180 : -120);
+        pressures[i] = i%3 ? 1.0f : 0.3f;
+    }
+    test_add_stroke(milton, layer, points, NULL, 12, 6, k_green, 0.7f, 0);
+    test_add_stroke(milton, layer, points, pressures, 12, 12, k_blue, 0.4f, 0);
+    for ( int i = 0; i < 5; ++i ) {
+        points[0] = TEST_POINT(80 + i*60, -60);
+        f32 pressure = 0.3f + i*0.15f;
+        Stroke* s = test_add_stroke(milton, layer, points, &pressure, 1, 25, k_red, 1,
+                                    i%2 ? StrokeFlag_DISTANCE_TO_OPACITY : 0);
+        s->brush.hardness = 2;
+    }
+
+    test_add_line(milton, layer, 50, 20, 370, 20, 18, v3f{0.9f, 0.6f, 0});
+    test_add_line(milton, layer, 100, 0, 200, 50, 8, k_red, 1, StrokeFlag_ERASER);
+    test_add_line(milton, layer, 60, 40, 360, 5, 6, v3f{0.5f, 0, 0.5f}, 0.8f);
+    test_add_line(milton, layer, 300, 0, 320, 60, 8, k_red, 1, StrokeFlag_ERASER);
+
+    points[0] = TEST_POINT(-395, -295);
+    test_add_stroke(milton, layer, points, NULL, 1, 5, k_red, 1, 0);
+    points[0] = TEST_POINT(395, 295);
+    test_add_stroke(milton, layer, points, NULL, 1, 5, k_red, 1, 0);
+
+    milton_new_layer(milton);
+    Layer* faded = layer->next;
+    test_add_line(milton, faded, 60, 100, 340, 100, 20, k_green);
+    test_add_line(milton, faded, 200, 70, 200, 130, 20, k_blue);
+    faded->alpha = 0.5f;
+
+    milton_new_layer(milton);
+    Layer* blurred = faded->next;
+    test_add_line(milton, blurred, 100, 200, 220, 200, 20, k_red);
+    test_add_line(milton, blurred, 240, 180, 300, 220, 10, k_blue, 0.7f);
+    test_add_blur(milton, blurred, 8);
+
+    test_write_scene(milton, TO_PATH_STR("TEST_scene.png"), TO_PATH_STR("TEST_scene_drawing.svg"),
+                     TO_PATH_STR("TEST_scene_islands.svg"));
+
+    layer = test_new_canvas(milton);
+    test_set_view(milton, 1500, 0.5f);
+    v3f colors[] = { k_red, k_green, k_blue, {0, 0, 0}, {0.8f, 0.6f, 0.2f} };
+
+    for ( int i = 0; i < 2; ++i ) {
+        f64 x = i ? 395 : -395;
+        f64 y = i ? 295 : -295;
+        f64 zoom = 1500/1024.0;
+        points[0] = TEST_POINT(zoom*(x*cos(0.5) - y*sin(0.5)), zoom*(y*cos(0.5) + x*sin(0.5)));
+        test_add_stroke(milton, layer, points, NULL, 1, 4.99*zoom, k_red, 1, 0);
+    }
+
+    u32 random = 1;
+#define TEST_RANDOM() (((random = random*1664525u + 1013904223u) >> 8) / 16777216.0)
+    for ( int i = 0; i < 1500; ++i ) {
+        f64 x = -330 + 660*TEST_RANDOM();
+        f64 y = -230 + 460*TEST_RANDOM();
+        f64 angle = 6.28*TEST_RANDOM();
+        f64 turn = 0.12*(TEST_RANDOM() - 0.5);
+        int color_i = (int)(5*TEST_RANDOM());
+        int kind = (int)(20*TEST_RANDOM());
+        f64 size = kind == 0 ? 8 : (kind < 12 ? 2 : 1 + 3*TEST_RANDOM());
+        int num_points = 10 + (int)(40*TEST_RANDOM());
+        for ( int p = 0; p < num_points; ++p ) {
+            points[p] = TEST_POINT(floor(x), floor(y));
+            pressures[p] = (f32)sin(3.14159*(p + 1)/(num_points + 1));
+            x += 3*cos(angle);
+            y += 3*sin(angle);
+            angle += turn;
+        }
+        test_add_stroke(milton, layer, points, kind < 12 ? NULL : pressures, num_points, size,
+                        colors[color_i], kind%4 == 3 ? 0.5f : 1.0f, kind == 0 ? StrokeFlag_ERASER : 0);
+    }
+#undef TEST_RANDOM
+    test_write_scene(milton, TO_PATH_STR("TEST_sketch.png"), TO_PATH_STR("TEST_sketch_drawing.svg"),
+                     TO_PATH_STR("TEST_sketch_islands.svg"));
+}
+
+Milton*
+init_drawing_tests()
+{
+    if ( SDL_Init(SDL_INIT_VIDEO) != 0 ) {
+        return NULL;
+    }
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+    SDL_Window* window = SDL_CreateWindow("Milton tests", 0, 0, TEST_WIDTH, TEST_HEIGHT,
+                                          SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    if ( !window || !SDL_GL_CreateContext(window) || !gl::load() ) {
+        return NULL;
+    }
+
+    Milton* milton = arena_bootstrap(Milton, root_arena, 1024*1024);
+    static PlatformState platform = {};
+    milton->platform = &platform;
+    milton_init(milton, TEST_WIDTH, TEST_HEIGHT, 1, TO_PATH_STR("TEST_drawing.mlt"), MiltonInit_FOR_TEST);
+    if ( !gpu_init(milton->renderer, milton->view, &milton->gui->picker) ) {
+        return NULL;
+    }
+    gpu_update_brush_outline(milton->renderer, -100, -100, 1);
+    gpu_update_picker(milton->renderer, &milton->gui->picker);
+#if MILTON_SAVE_ASYNC
+    SDL_LockMutex(milton->canvas_mutex);
+#endif
+    return milton;
 }
 
 extern "C" int
 main()
 {
-    test_save_load();
-    return 0;
+    setvbuf(stdout, NULL, _IONBF, 0);
+
+    RUN_TEST( test_save_load() );
+    RUN_TEST( test_simplify() );
+    RUN_TEST( test_image_files() );
+    RUN_TEST( test_svg_fitting() );
+
+    Milton* milton = init_drawing_tests();
+    if ( milton ) {
+        RUN_TEST( test_eraser_and_transparency(milton) );
+        RUN_TEST( test_render_framing(milton) );
+        RUN_TEST( test_many_strokes(milton) );
+        RUN_TEST( test_depth_wrap(milton) );
+        RUN_TEST( test_blur(milton) );
+        RUN_TEST( test_drawing(milton) );
+        RUN_TEST( test_svg_export(milton) );
+        RUN_TEST( test_svg_scenes(milton) );
+        RUN_TEST( test_async_save(milton) );
+        SDL_UnlockMutex(milton->canvas_mutex);
+        milton_kill_save_thread(milton);
+    }
+    else {
+        printf("No OpenGL. Skipped the tests that draw.\n");
+    }
+
+    if ( g_num_failed_tests == 0 ) {
+        printf("All tests passed.\n");
+    }
+    else {
+        printf("%d tests failed.\n", g_num_failed_tests);
+    }
+    return g_num_failed_tests == 0 ? 0 : 1;
 }

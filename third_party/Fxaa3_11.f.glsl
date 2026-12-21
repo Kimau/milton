@@ -549,7 +549,11 @@ NOTE the other tuning knobs are now in the shader function inputs!
 #if (FXAA_GREEN_AS_LUMA == 0)
     FxaaFloat FxaaLuma(FxaaFloat4 rgba) { return rgba.w; }
 #else
-    FxaaFloat FxaaLuma(FxaaFloat4 rgba) { return rgba.y; }
+    #ifdef MILTON_TRANSPARENT
+        FxaaFloat FxaaLuma(FxaaFloat4 rgba) { return 0.5 * (rgba.y + rgba.w); }
+    #else
+        FxaaFloat FxaaLuma(FxaaFloat4 rgba) { return rgba.y; }
+    #endif
 #endif
 
 
@@ -753,6 +757,8 @@ FxaaFloat4 FxaaPixelShader(
         FxaaFloat4 rgbyM = FxaaTexTop(tex, posM);
         #if (FXAA_GREEN_AS_LUMA == 0)
             #define lumaM rgbyM.w
+        #elif defined(MILTON_TRANSPARENT)
+            #define lumaM (0.5 * (rgbyM.y + rgbyM.w))
         #else
             #define lumaM rgbyM.y
         #endif
@@ -1077,7 +1083,11 @@ FxaaFloat4 FxaaPixelShader(
     #if (FXAA_DISCARD == 1)
         return FxaaTexTop(tex, posM);
     #else
-        return FxaaFloat4(FxaaTexTop(tex, posM).xyz, lumaM);
+        #ifdef MILTON_TRANSPARENT
+            return FxaaTexTop(tex, posM);
+        #else
+            return FxaaFloat4(FxaaTexTop(tex, posM).xyz, lumaM);
+        #endif
     #endif
 }
 /*==========================================================================*/

@@ -100,6 +100,13 @@ enum Texts
     TXT_size_relative_to_canvas,
     TXT_grid_columns,
     TXT_grid_rows,
+    TXT_MSG_image_too_big,
+    TXT_export_to_svg_DOTS,
+    TXT_MSG_svg_exports_visible_layers,
+    TXT_svg_order_drawing,
+    TXT_svg_order_islands,
+    TXT_svg_include_background,
+    TXT_export,
 
     // Actions
     TXT_Action_FIRST,

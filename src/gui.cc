@@ -513,6 +513,9 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                 if ( ImGui::MenuItem(loc(TXT_export_to_image_DOTS)) ) {
                     milton_enter_mode(milton, MiltonMode::EXPORTING);
                 }
+                if ( ImGui::MenuItem(loc(TXT_export_to_svg_DOTS)) ) {
+                    gui->show_svg_export = true;
+                }
                 if ( ImGui::MenuItem(loc(TXT_settings)) && !show_settings ) {
                     milton_set_gui_visibility(milton, true);
                     show_settings = true;
@@ -916,7 +919,7 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                 ImGui::RadioButton(loc(TXT_transparent_background), &radio_v, 1);
                 bool transparent_background = radio_v == 1;
 
-                if ( ImGui::Button(loc(TXT_export_selection_to_image_DOTS)) ) {
+                if ( ImGui::Button(loc(TXT_export_selection_to_image_DOTS)) && raster_w > 0 && raster_h > 0 ) {
                     // Render to buffer
                     int bpp = 4;  // bytes per pixel
                     i32 w = raster_w * exporter->scale;
@@ -924,13 +927,18 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
                     size_t size = (size_t)w * h * bpp;
                     u8* buffer = (u8*)mlt_calloc(1, size, "Bitmap");
                     if ( buffer ) {
-                        opened = false;
-                        gpu_render_to_buffer(milton, buffer, exporter->scale,
-                                             x,y, raster_w, raster_h, transparent_background ? 0.0f : 1.0f);
-                        //milton_render_to_buffer(milton, buffer, x,y, raster_w, raster_h, exporter->scale);
-                        PATH_CHAR* fname = platform_save_dialog(FileKind_IMAGE);
-                        if ( fname ) {
-                            milton_save_buffer_to_file(fname, buffer, w, h);
+                        b32 rendered = gpu_render_to_buffer(milton, buffer, exporter->scale,
+                                                            x,y, raster_w, raster_h, transparent_background ? 0.0f : 1.0f);
+                        if ( rendered ) {
+                            opened = false;
+                            PATH_CHAR* fname = platform_save_dialog(FileKind_IMAGE);
+                            if ( fname ) {
+                                milton_save_buffer_to_file(fname, buffer, w, h, milton->view->background_color);
+                                mlt_free(fname, "Strings");
+                            }
+                        }
+                        else {
+                            platform_dialog(loc(TXT_MSG_image_too_big), loc(TXT_error));
                         }
                         mlt_free (buffer, "Bitmap");
                     } else {
@@ -953,6 +961,47 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
             exporter_init(&milton->gui->exporter);
         }
     } // exporting
+
+    if ( gui->show_svg_export ) {
+        bool opened = true;
+        b32 should_export = false;
+        SvgExportOptions* options = &gui->svg_options;
+
+        ImGui::SetNextWindowPos(ImVec2(100, 30), ImGuiSetCond_FirstUseEver);
+        ImGui::SetNextWindowSize({ui_scale*350, ui_scale*235}, ImGuiSetCond_FirstUseEver);
+        if ( ImGui::Begin(loc(TXT_export_to_svg_DOTS), &opened, ImGuiWindowFlags_NoCollapse) ) {
+            ImGui::TextWrapped("%s", loc(TXT_MSG_svg_exports_visible_layers));
+            ImGui::Separator();
+            ImGui::RadioButton(loc(TXT_svg_order_drawing), &options->order, SvgOrder_DRAWING);
+            ImGui::RadioButton(loc(TXT_svg_order_islands), &options->order, SvgOrder_ISLANDS);
+            ImGui::Separator();
+            bool background = options->background != 0;
+            if ( ImGui::Checkbox(loc(TXT_svg_include_background), &background) ) {
+                options->background = background;
+            }
+            if ( ImGui::Button(loc(TXT_export)) ) {
+                should_export = true;
+            }
+            ImGui::SameLine();
+            if ( ImGui::Button(loc(TXT_cancel)) ) {
+                opened = false;
+            }
+        }
+        ImGui::End();
+
+        if ( should_export ) {
+            PATH_CHAR* fname = platform_save_dialog(FileKind_SVG);
+            if ( fname ) {
+                if ( svg_export_to_file(milton, *options, fname) ) {
+                    opened = false;
+                }
+                mlt_free(fname, "Strings");
+            }
+        }
+        if ( !opened ) {
+            gui->show_svg_export = false;
+        }
+    }
 
 #if MILTON_ENABLE_PROFILING
     ImGui::SetNextWindowPos(ImVec2(ui_scale*300, ui_scale*205), ImGuiSetCond_FirstUseEver);
@@ -1201,7 +1250,6 @@ gui_picker_from_rgb(ColorPicker* picker, v3f rgb)
     picker_update_points(picker, angle);
 }
 
-// hsv.h is in degrees, like in PickerData.
 void
 picker_set_hsv(ColorPicker* picker, v3f hsv)
 {

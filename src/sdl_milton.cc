@@ -79,8 +79,6 @@ is_binding_held(Milton* milton, BindableAction action)
            && !ImGui::GetIO().WantCaptureKeyboard;
 }
 
-// The release binding of a drag doesn't trigger when another modifier is down, or when ImGui has
-// the keyboard. Drags hold the mouse cursor in place, so make sure they always end.
 static void
 stop_drag_if_modifier_released(Milton* milton)
 {
@@ -259,7 +257,6 @@ panning_update(PlatformState* platform)
     }
 }
 
-// Left and right can both paint. The one that was pressed first wins until it is released.
 static b32
 is_other_paint_button_held(PlatformState* platform, u8 button)
 {
@@ -380,8 +377,6 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
 
                 b32 is_pen = EasyTab != NULL && EasyTab->PenInProximity;
                 b32 is_left = event.button.button == SDL_BUTTON_LEFT && !is_pen;
-                // The right button is only for things that have a color. Pen buttons and long
-                // touches also send right clicks. Ignore those.
                 b32 is_right = event.button.button == SDL_BUTTON_RIGHT && !is_pen
                                && event.button.which != SDL_TOUCH_MOUSEID
                                && (current_mode_is_for_drawing(milton)
@@ -436,6 +431,19 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     if ( ImGui::GetIO().WantCaptureMouse ) {
                         // NOTE(ameen): button-click events that cause UI changes have 1 frame delay to update.
                         platform->force_next_frame = true;
+                    }
+                    b32 is_pen = EasyTab != NULL && EasyTab->PenInProximity;
+                    if ( platform->is_pointer_down && !platform->is_panning && !is_pen ) {
+                        // Add final point
+                        v2l point = { event.button.x, event.button.y };
+                        platform_point_to_pixel(platform, &point);
+
+                        if ( point.x >= 0 && point.y >= 0
+                             && platform->num_point_results < MAX_INPUT_BUFFER_ELEMS
+                             && platform->num_pressure_results < MAX_INPUT_BUFFER_ELEMS ) {
+                            milton_input.points[platform->num_point_results++] = point;
+                            milton_input.pressures[platform->num_pressure_results++] = NO_PRESSURE_INFO;
+                        }
                     }
                     pointer_up = true;
                     milton_input.flags |= MiltonInputFlags_CLICKUP;
@@ -564,20 +572,13 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
     }  // ---- End of SDL event loop
 
     if ( pointer_up ) {
-        // Add final point
         if ( !platform->is_panning && platform->is_pointer_down ) {
             milton_input.flags |= MiltonInputFlags_END_STROKE;
-            input_point = { event.button.x, event.button.y };
-
-            platform_point_to_pixel_i(platform, &input_point);
-
-            if ( platform->num_point_results < MAX_INPUT_BUFFER_ELEMS ) {
-                milton_input.points[platform->num_point_results++] = VEC2L(input_point);
-            }
+        }
+        else {
+            platform->num_point_results = 0;
         }
         platform->is_pointer_down = false;
-
-        platform->num_point_results = 0;
     }
 
     return milton_input;
@@ -845,6 +846,10 @@ milton_main(bool is_fullscreen, char* file_to_open)
 
     // ---- Main loop ----
 
+    #if MILTON_SAVE_ASYNC
+        SDL_LockMutex(milton->canvas_mutex);
+    #endif
+
     while ( !platform.should_quit ) {
         PROFILE_GRAPH_END(system);
         PROFILE_GRAPH_BEGIN(polling);
@@ -1039,6 +1044,11 @@ milton_main(bool is_fullscreen, char* file_to_open)
         }
         PROFILE_GRAPH_END(GL);
         PROFILE_GRAPH_BEGIN(system);
+
+        #if MILTON_SAVE_ASYNC
+            SDL_UnlockMutex(milton->canvas_mutex);
+        #endif
+
         SDL_GL_SwapWindow(window);
 
         platform_event_tick();
@@ -1062,6 +1072,10 @@ milton_main(bool is_fullscreen, char* file_to_open)
         else {
             platform.force_next_frame = false;
         }
+
+        #if MILTON_SAVE_ASYNC
+            SDL_LockMutex(milton->canvas_mutex);
+        #endif
     }
 
     platform_deinit(&platform);

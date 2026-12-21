@@ -129,7 +129,6 @@ main()
     vec2 preview_center = vec2(0.75,-0.75);
     const float preview_radius = 0.23;
 
-    // The secondary color is a smaller circle in the corner below.
     vec2 secondary_center = vec2(0.8,0.8);
     const float secondary_radius = 0.17;
     float dist_to_secondary = distance(secondary_center, v_norm);

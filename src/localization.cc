@@ -117,6 +117,13 @@ init_localization()
         EN(TXT_size_relative_to_canvas, "Size relative to canvas");
         EN(TXT_grid_columns, "Grid Columns");
         EN(TXT_grid_rows, "Grid Rows");
+        EN(TXT_MSG_image_too_big, "The graphics card can't make an image this big. Try a smaller scale.");
+        EN(TXT_export_to_svg_DOTS, "Export to SVG...");
+        EN(TXT_MSG_svg_exports_visible_layers, "Exports everything in the visible layers, at the current zoom and rotation.");
+        EN(TXT_svg_order_drawing, "Keep the layer and drawing order");
+        EN(TXT_svg_order_islands, "Group separate strokes (smaller file)");
+        EN(TXT_svg_include_background, "Include the background color");
+        EN(TXT_export, "Export");
 
         EN(TXT_Action_DECREASE_BRUSH_SIZE, "Decrease brush size");
         EN(TXT_Action_INCREASE_BRUSH_SIZE, "Increase brush size");

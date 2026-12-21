@@ -140,7 +140,6 @@ milton_get_brush(Milton const* milton)
 
     Brush brush = milton->brushes[brush_enum];
 
-    // milton->brushes always have the primary color.
     if ( milton->platform->pointer_is_secondary
          && (brush_enum == BrushEnum_PEN || brush_enum == BrushEnum_PRIMITIVE) ) {
         v3f rgb = hsv_to_rgb(picker_get_secondary_hsv(&milton->gui->picker));
@@ -180,7 +179,6 @@ void
 milton_swap_colors(Milton* milton)
 {
     MiltonGui* gui = milton->gui;
-    // Don't change the color of a stroke, or the color being edited, half way through.
     if ( !is_user_drawing(milton)
          && !gui->owns_user_input
          && !gui->picker.editing_secondary
@@ -252,10 +250,7 @@ clear_stroke_redo(Milton* milton)
 static void
 milton_primitive_line_input(Milton* milton, MiltonInput const* input, b32 end_stroke)
 {
-    if ( end_stroke && milton->primitive_fsm == Primitive_DRAWING) {
-        milton->primitive_fsm = Primitive_WAITING;
-    }
-    else if (input->input_count > 0) {
+    if (input->input_count > 0) {
         v2l point = raster_to_canvas(milton->view, input->points[input->input_count - 1]);
         Stroke* ws = &milton->working_stroke;
         if ( milton->primitive_fsm == Primitive_WAITING ) {
@@ -270,15 +265,15 @@ milton_primitive_line_input(Milton* milton, MiltonInput const* input, b32 end_st
             milton->working_stroke.points[1] = point;
         }
     }
+    if ( end_stroke ) {
+        milton->primitive_fsm = Primitive_WAITING;
+    }
 }
 
 static void
 milton_primitive_rectangle_input(Milton* milton, MiltonInput const* input, b32 end_stroke)
 {
-    if ( end_stroke && milton->primitive_fsm == Primitive_DRAWING) {
-        milton->primitive_fsm = Primitive_WAITING;
-    }
-    else if (input->input_count > 0) {
+    if (input->input_count > 0) {
         v2l point = raster_to_canvas(milton->view, input->points[input->input_count - 1]);
 
         Stroke* ws = &milton->working_stroke;
@@ -302,6 +297,9 @@ milton_primitive_rectangle_input(Milton* milton, MiltonInput const* input, b32 e
             ws->points[4] = ws->points[0];
         }
     }
+    if ( end_stroke ) {
+        milton->primitive_fsm = Primitive_WAITING;
+    }
 }
 
 static void
@@ -310,10 +308,7 @@ milton_primitive_grid_input(Milton* milton, MiltonInput const* input, b32 end_st
     int c = milton->grid_columns;
     int r = milton->grid_rows;
 
-    if ( end_stroke && milton->primitive_fsm == Primitive_DRAWING) {
-        milton->primitive_fsm = Primitive_WAITING;
-    }
-    else if (input->input_count > 0) {
+    if (input->input_count > 0) {
         v2l point = raster_to_canvas(milton->view, input->points[input->input_count - 1]);
         Stroke* ws = &milton->working_stroke;
         if ( milton->primitive_fsm == Primitive_WAITING ) {
@@ -366,20 +361,43 @@ milton_primitive_grid_input(Milton* milton, MiltonInput const* input, b32 end_st
             }
         }
     }
+    if ( end_stroke ) {
+        milton->primitive_fsm = Primitive_WAITING;
+    }
+}
+
+static void
+stroke_simplify(Stroke* stroke, f64 tolerance)
+{
+    stroke->num_points = simplify_points(stroke->points, stroke->pressures, stroke->num_points,
+                                         stroke->brush.radius,
+                                         (stroke->flags & StrokeFlag_PRESSURE_TO_OPACITY) != 0,
+                                         tolerance);
 }
 
 void
-stroke_append_point(Stroke* stroke, v2l canvas_point, f32 pressure)
+stroke_append_point(Stroke* stroke, v2l canvas_point, f32 pressure, f64 tolerance)
 {
-    b32 not_the_first =  stroke->num_points >= 1;
-
-    // A point passes inspection if:
-    // Add to current stroke.
-    if ( stroke->num_points < STROKE_MAX_POINTS ) {
-        int index = stroke->num_points++;
-        stroke->points[index] = canvas_point;
-        stroke->pressures[index] = pressure;
+    if ( stroke->num_points > 0
+         && stroke->points[stroke->num_points-1] == canvas_point
+         && stroke->pressures[stroke->num_points-1] == pressure ) {
+        return;
     }
+    if ( stroke->num_points == STROKE_MAX_POINTS ) {
+        while ( stroke->num_points > STROKE_MAX_POINTS*3/4 ) {
+            stroke_simplify(stroke, tolerance);
+            tolerance *= 2;
+        }
+    }
+    int index = stroke->num_points++;
+    stroke->points[index] = canvas_point;
+    stroke->pressures[index] = pressure;
+}
+
+static f64
+stroke_tolerance(Milton* milton)
+{
+    return 0.25 * milton->view->scale;
 }
 
 static v2l
@@ -501,6 +519,7 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
     for ( int input_i = 0; input_i < input->input_count; ++input_i ) {
 
         v2l in_point = input->points[input_i];
+        milton->smooth_filter->last_canvas_point = raster_to_canvas(milton->view, in_point);
         if (milton->flags & MiltonStateFlags_BRUSH_SMOOTHING) {
             in_point = smooth_filter(milton->smooth_filter, in_point);
         }
@@ -516,7 +535,20 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
             pressure = 1.0f;
         }
 
-        stroke_append_point(ws, canvas_point, pressure);
+        milton->smooth_filter->last_pressure = pressure;
+
+        stroke_append_point(ws, canvas_point, pressure, stroke_tolerance(milton));
+    }
+}
+
+static void
+milton_stroke_finish(Milton* milton)
+{
+    Stroke* ws = &milton->working_stroke;
+    if ( ws->num_points > 0 ) {
+        SmoothFilter* filter = milton->smooth_filter;
+        stroke_append_point(ws, filter->last_canvas_point, filter->last_pressure, stroke_tolerance(milton));
+        stroke_simplify(ws, stroke_tolerance(milton));
     }
 }
 
@@ -710,6 +742,7 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
     milton->transform = arena_alloc_elem(&milton->root_arena, TransformMode);
 
     milton->persist->target_MB_per_sec = 0.2f;
+    milton->persist->file_mutex = SDL_CreateMutex();
 
     gui_init(&milton->root_arena, milton->gui, ui_scale);
     settings_init(milton->settings);
@@ -808,6 +841,7 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
 #if MILTON_SAVE_ASYNC
     milton->save_mutex = SDL_CreateMutex();
     milton->save_cond = SDL_CreateCond();
+    milton->canvas_mutex = SDL_CreateMutex();
     milton->save_thread = SDL_CreateThread(milton_save_thread, "Save thread", (void*)milton);
 #endif
 }
@@ -858,6 +892,8 @@ milton_resize_and_pan(Milton* milton, v2l pan_delta, v2i new_screen_size)
 void
 milton_reset_canvas(Milton* milton)
 {
+    SDL_LockMutex(milton->persist->file_mutex);
+
     CanvasState* canvas = milton->canvas;
 
     milton->has_last_lift = false;
@@ -876,6 +912,8 @@ milton_reset_canvas(Milton* milton)
     milton->canvas = arena_bootstrap(CanvasState, arena, size);
 
     mlt_assert(milton->canvas->history.count == 0);
+
+    SDL_UnlockMutex(milton->persist->file_mutex);
 }
 
 void
@@ -970,16 +1008,6 @@ milton_try_quit(Milton* milton)
     milton->flags &= ~MiltonStateFlags_RUNNING;
 }
 
-void
-milton_save_postlude(Milton* milton)
-{
-    MiltonPersist* p = milton->persist;
-    p->last_save_time = platform_get_walltime();
-    p->last_save_stroke_count = layer::count_strokes(milton->canvas->root_layer);
-
-    milton->flags &= ~MiltonStateFlags_LAST_SAVE_FAILED;
-}
-
 #if MILTON_SAVE_ASYNC
 void
 trigger_async_save(Milton* milton)
@@ -1006,6 +1034,42 @@ milton_kill_save_thread(Milton* milton)
     SDL_WaitThread(milton->save_thread, NULL);
 }
 
+static b32
+save_thread_should_stop(Milton* milton)
+{
+    SDL_LockMutex(milton->save_mutex);
+    b32 result = milton->save_flag == SaveEnum_KILL;
+    SDL_UnlockMutex(milton->save_mutex);
+    return result;
+}
+
+static u64
+save_from_thread(Milton* milton)
+{
+    u64 bytes_written = 0;
+
+    b32 locked = false;
+    while ( !locked && !save_thread_should_stop(milton) ) {
+        locked = SDL_TryLockMutex(milton->canvas_mutex) == 0;
+        if ( !locked ) {
+            SDL_Delay(1);
+        }
+    }
+
+    if ( locked ) {
+        CanvasSnapshot* snapshot = milton_take_snapshot(milton);
+
+        SDL_LockMutex(milton->persist->file_mutex);
+        SDL_UnlockMutex(milton->canvas_mutex);
+
+        bytes_written = milton_write_snapshot(milton->persist, snapshot);
+        milton_free_snapshot(snapshot);
+
+        SDL_UnlockMutex(milton->persist->file_mutex);
+    }
+    return bytes_written;
+}
+
 int
 milton_save_thread(void* state_)
 {
@@ -1020,7 +1084,12 @@ milton_save_thread(void* state_)
         bool do_save = false;
         SDL_LockMutex(milton->save_mutex);
 
-        SDL_CondWait(milton->save_cond, milton->save_mutex); // Wait for a frame tick.
+        if ( milton->save_flag == SaveEnum_SAVE_REQUESTED ) {
+            SDL_CondWaitTimeout(milton->save_cond, milton->save_mutex, 100);
+        }
+        else if ( milton->save_flag != SaveEnum_KILL ) {
+            SDL_CondWait(milton->save_cond, milton->save_mutex); // Wait for a frame tick.
+        }
 
         if ( milton->save_flag == SaveEnum_KILL ) {
             running = false;
@@ -1043,7 +1112,7 @@ milton_save_thread(void* state_)
         if ( do_save ) {
             // Wait. Either one frame, or the time to stay below bandwidth.
             u64 begin_us = perf_counter();
-            u64 bytes_written = milton_save(milton);
+            u64 bytes_written = save_from_thread(milton);
             u64 duration_us = perf_counter() - begin_us;
 
             // Sleep, if necessary.
@@ -1283,7 +1352,7 @@ peek_out_tick(Milton* milton, MiltonInput const* input)
                 milton_leave_mode(milton);
             }
         }
-        gpu_update_scale(milton->renderer, milton_render_scale(milton));
+        gpu_update_scale(milton->renderer, (f32)milton_render_scale(milton));
 
         {
             i32 width = 100;
@@ -1305,12 +1374,6 @@ peek_out_tick(Milton* milton, MiltonInput const* input)
     }
 }
 
-// Dragging with a modifier key keeps the mouse cursor in place, so that it
-// can't run out of the window.
-//
-// Pens and fingers are left alone. They report where they are instead of how
-// far they moved, so moving the cursor back would add the same distance again
-// on every update.
 static b32
 drag_should_hold_cursor(Milton* milton)
 {
@@ -1322,7 +1385,6 @@ drag_should_hold_cursor(Milton* milton)
 #endif
 }
 
-// Returns how far the cursor moved since the last call.
 static v2i
 drag_cursor_delta(Milton* milton, v2i start_point, v2i* last_point)
 {
@@ -1418,7 +1480,6 @@ drag_zoom_tick(Milton* milton, MiltonInput const* input)
     milton_set_zoom_at_point(milton, drag->new_zoom_center);
 
     if ( milton->working_stroke.flags & StrokeFlag_RELATIVE_TO_CANVAS ) {
-        // Keep the fraction, so that zooming back restores the size.
         i32* brush_size = pointer_to_brush_size(milton);
         if ( *brush_size != drag->last_brush_size ) {
             drag->brush_size = *brush_size;
@@ -1444,8 +1505,6 @@ milton_fit_working_layer(Milton* milton)
     const double cos_angle = cos(view->angle);
     const double sin_angle = sin(view->angle);
 
-    // Bounds of the layer in the directions of the screen, which are not those of the canvas when
-    // the view is rotated. They are relative to the first point to keep precision.
     b32 has_bounds = false;
     v2l origin = {};
     double left = 0, right = 0, top = 0, bottom = 0;
@@ -1486,13 +1545,12 @@ milton_fit_working_layer(Milton* milton)
         return;
     }
 
-    const double fill = 0.9;  // Leave a margin around the layer.
+    const double fill = 0.9;
     double scale = max((right - left) / (view->screen_size.w * fill),
                     (bottom - top) / (view->screen_size.h * fill));
     scale = min(max(ceil(scale), (double)MINIMUM_SCALE), (double)VIEW_SCALE_LIMIT);
 
     if ( milton->working_stroke.flags & StrokeFlag_RELATIVE_TO_CANVAS ) {
-        // Keep the size that the brush has on the canvas.
         i32* size = pointer_to_brush_size(milton);
         *size = (i32)max(*size * (view->scale / scale), 1.0);
     }
@@ -1544,7 +1602,6 @@ transform_tick(Milton* milton, MiltonInput const* input)
     v2i delta = drag_cursor_delta(milton, t->start_point, &t->last_cursor_point);
 
     if (drag_should_hold_cursor(milton)) {
-        // The cursor doesn't move, so rotate with a point that starts there and moves in its place.
         if (milton->platform->is_pointer_down) {
             has_point = true;
             point = v2i_to_v2f(t->start_point);
@@ -1661,7 +1718,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         }
 
         milton_update_brushes(milton);
-        gpu_update_scale(milton->renderer, milton->view->scale);
+        gpu_update_scale(milton->renderer, (f32)milton->view->scale);
     }
     else if ( (input->flags & MiltonInputFlags_PANNING) ) {
         // If we are *not* zooming and we are panning, we can copy most of the
@@ -1797,6 +1854,9 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                     // New stroke. Clear screen without blur.
                     milton->render_settings.do_full_redraw = true;
                 }
+                if ( end_stroke ) {
+                    milton_stroke_finish(milton);
+                }
             }
         }
     }
@@ -1865,7 +1925,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             brush_outline_should_draw = false;
         } else {
             if ( milton->working_stroke.num_points > 0 ) {
-                // We used one of the selected colors to draw something. Push.
+                // We used the selected color to draw something. Push.
                 ColorPicker* picker = &milton->gui->picker;
                 v3f used_hsv = milton->platform->pointer_is_secondary ? picker_get_secondary_hsv(picker)
                                                                       : picker_get_primary_hsv(picker);
@@ -2009,8 +2069,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         }
         // We're about to close and the last save failed and the drawing changed.
         if (    !(milton->flags & MiltonStateFlags_RUNNING)
-             && (milton->flags & MiltonStateFlags_LAST_SAVE_FAILED)
-             && (milton->flags & MiltonStateFlags_MOVE_FILE_FAILED)
+             && milton->persist->last_save_failed
+             && milton->persist->move_file_failed
              && milton->persist->last_save_stroke_count != layer::count_strokes(milton->canvas->root_layer) ) {
             // TODO: Stop using MoveFileEx?
             //  Why does MoveFileEx fail? Ask someone who knows this stuff.
@@ -2018,8 +2078,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             SDL_Delay(3000);
             milton_save(milton);
 
-            if (    (milton->flags & MiltonStateFlags_LAST_SAVE_FAILED)
-                 && (milton->flags & MiltonStateFlags_MOVE_FILE_FAILED) ) {
+            if ( milton->persist->last_save_failed && milton->persist->move_file_failed ) {
                 char msg[1024];
                 WallTime lst = milton->persist->last_save_time;
                 snprintf(msg, 1024, "Milton failed to save this canvas. The last successful save was at %.2d:%.2d:%.2d. Try saving to another file?",
@@ -2032,7 +2091,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                         milton_log("Saving to %s\n", name);
                         milton_set_canvas_file(milton, name);
                         milton_save(milton);
-                        if ( (milton->flags & MiltonStateFlags_LAST_SAVE_FAILED) ) {
+                        if ( milton->persist->last_save_failed ) {
                             platform_dialog("Still can't save. Please contact us for help. miltonpaint.com", "Info");
                         } else {
                             platform_dialog("Success.", "Info");
@@ -2085,7 +2144,6 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     milton->render_settings.do_full_redraw = true;
 #endif
 
-    // The line preview is a working stroke that lasts for one frame.
     b32 preview_line = brush_line_enabled(milton)
                        && !is_user_drawing(milton)
                        && !milton->gui->owns_user_input
@@ -2097,7 +2155,6 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         ws->flags &= ~StrokeFlag_ERASER;
         brush_line_start(milton, raster_to_canvas(milton->view, v2i_to_v2l(milton->platform->pointer)));
 
-        // Redraw what the previous preview covered.
         Rect bounds = bounding_box_for_stroke(ws);
         ws->bounding_rect = milton->line_preview_visible ? rect_union(bounds, milton->line_preview_bounds) : bounds;
         milton->line_preview_bounds = bounds;
@@ -2168,7 +2225,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     i64 render_scale = milton_render_scale(milton);
 
     gpu_clip_strokes_and_update(&milton->root_arena, milton->renderer, milton->view, render_scale,
-                                milton->canvas->root_layer, &milton->working_stroke,
+                                milton->canvas, &milton->working_stroke,
                                 view_x, view_y, view_width, view_height, clip_flags);
     PROFILE_GRAPH_END(clipping);
 

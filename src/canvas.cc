@@ -2,6 +2,7 @@
 // License: https://github.com/serge-rgb/milton#license
 
 #include "canvas.h"
+#include "milton.h"
 #include "utils.h"
 
 v2l
@@ -148,6 +149,68 @@ bounding_box_for_stroke(Stroke* stroke)
     Rect bb = bounding_rect_for_points(stroke->points, stroke->num_points);
     Rect bb_enlarged = rect_enlarge(bb, stroke->brush.radius);
     return bb_enlarged;
+}
+
+i32
+simplify_points(v2l* points, f32* pressures, i32 num_points, i32 radius, b32 pressure_is_opacity, f64 tolerance)
+{
+    if ( num_points <= 2 || num_points > STROKE_MAX_POINTS ) {
+        return num_points;
+    }
+
+    f64 pressure_weight = max((f64)radius, pressure_is_opacity ? 64.0*tolerance : 0.0);
+
+    bool keep[STROKE_MAX_POINTS] = {};
+    v2i pending[STROKE_MAX_POINTS];
+    i32 num_pending = 0;
+
+    keep[0] = true;
+    keep[num_points-1] = true;
+    pending[num_pending++] = v2i{0, num_points-1};
+
+    while ( num_pending > 0 ) {
+        v2i range = pending[--num_pending];
+        v2l a = points[range.x];
+        v2l b = points[range.y];
+        f64 abx = (f64)(b.x - a.x);
+        f64 aby = (f64)(b.y - a.y);
+        f64 len_sq = abx*abx + aby*aby;
+
+        f64 worst = tolerance;
+        i32 worst_i = -1;
+
+        for ( i32 i = range.x+1; i < range.y; ++i ) {
+            f64 px = (f64)(points[i].x - a.x);
+            f64 py = (f64)(points[i].y - a.y);
+            f64 t = len_sq > 0 ? min(max((px*abx + py*aby) / len_sq, 0.0), 1.0) : 0.0;
+
+            f64 dx = px - t*abx;
+            f64 dy = py - t*aby;
+            f64 pressure = pressures[range.x] + t*(pressures[range.y] - pressures[range.x]);
+
+            f64 error = sqrt(dx*dx + dy*dy) + pressure_weight*fabs(pressures[i] - pressure);
+            if ( error > worst ) {
+                worst = error;
+                worst_i = i;
+            }
+        }
+
+        if ( worst_i != -1 ) {
+            keep[worst_i] = true;
+            pending[num_pending++] = v2i{range.x, worst_i};
+            pending[num_pending++] = v2i{worst_i, range.y};
+        }
+    }
+
+    i32 count = 0;
+    for ( i32 i = 0; i < num_points; ++i ) {
+        if ( keep[i] ) {
+            points[count] = points[i];
+            pressures[count] = pressures[i];
+            ++count;
+        }
+    }
+    return count;
 }
 
 Rect

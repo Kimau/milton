@@ -48,11 +48,11 @@ struct PlatformState
     i32 height;
 
     v2i pointer;
-    b32 pointer_is_pen_or_touch;  // The last pointer motion came from a pen or a finger, not a mouse.
+    b32 pointer_is_pen_or_touch;
 
     b32 is_space_down;
     b32 is_pointer_down;
-    b32 pointer_is_secondary;  // The last click was with the right mouse button, which uses the secondary color.
+    b32 pointer_is_secondary;
     b32 is_middle_button_down;
     b32 is_brush_key_down;
 
@@ -139,6 +139,7 @@ void cursor_hide();
 enum FileKind
 {
     FileKind_IMAGE,
+    FileKind_SVG,
     FileKind_MILTON_CANVAS,
 
     FileKind_COUNT,

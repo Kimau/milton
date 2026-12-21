@@ -31,8 +31,7 @@ main()
     float ph = 1 / u_screen_size.y;
     vec2 coord = gl_FragCoord.xy / u_screen_size;
 
-    out_color = texture(u_canvas, coord, 0);
-    out_color.rgb = FxaaPixelShader(
+    vec4 aa_color = FxaaPixelShader(
         // Use noperspective interpolation here (turn off perspective interpolation).
         // {xy} = center of pixel
         gl_FragCoord.xy / u_screen_size, // FxaaFloat2 pos,
@@ -188,5 +187,10 @@ main()
         // Immedates will result in compiler un-optimizing.
         // {xyzw} = float4(1.0, -1.0, 0.25, -0.25)
         vec4(0) // FxaaFloat4 fxaaConsole360ConstDir
-    ).rgb;
+    );
+#ifdef MILTON_TRANSPARENT
+    out_color = aa_color;
+#else
+    out_color = vec4(aa_color.rgb, texture(u_canvas, coord).a);
+#endif
 }

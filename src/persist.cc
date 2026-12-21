@@ -469,18 +469,133 @@ end_data_tracking()
     return g_bytes_written;
 }
 
+#define NUM_SAVED_BRUSHES 3
+
+struct LayerSnapshot
+{
+    i32     id;
+    i32     flags;
+    f32     alpha;
+    char    name[MAX_LAYER_NAME_LEN];
+    DArray<LayerEffect> effects;
+
+    Stroke* strokes;
+    i64     num_strokes;
+};
+
+struct CanvasSnapshot
+{
+    PATH_CHAR   file_path[MAX_PATH];
+    u32         binary_version;
+    CanvasView  view;
+    i32         layer_guid;
+
+    DArray<LayerSnapshot> layers;
+
+    v3f         picker_rgb;
+    PickerData  picker_data;
+    DArray<v4f> button_colors;
+
+    Brush       brushes[NUM_SAVED_BRUSHES];
+    i32         brush_sizes[NUM_SAVED_BRUSHES];
+
+    DArray<HistoryElement> history;
+
+    i32         grid_rows;
+    i32         grid_columns;
+};
+
+CanvasSnapshot*
+milton_take_snapshot(Milton* milton)
+{
+    CanvasSnapshot* s = (CanvasSnapshot*)mlt_calloc(1, sizeof(CanvasSnapshot), "Snapshot");
+
+    PATH_STRNCPY(s->file_path, milton->persist->mlt_file_path, MAX_PATH-1);
+    s->binary_version = milton->persist->mlt_binary_version;
+    s->view = *milton->view;
+    s->layer_guid = milton->canvas->layer_guid;
+
+    for ( Layer* l = milton->canvas->root_layer; l != NULL; l = l->next ) {
+        LayerSnapshot* ls = push(&s->layers, LayerSnapshot{});
+        ls->id = l->id;
+        ls->flags = l->flags;
+        ls->alpha = l->alpha;
+        memcpy(ls->name, l->name, sizeof(ls->name));
+
+        for ( LayerEffect* e = l->effects; e != NULL; e = e->next ) {
+            push(&ls->effects, *e);
+        }
+
+        if ( l->strokes.count > 0 ) {
+            ls->strokes = (Stroke*)mlt_calloc((size_t)l->strokes.count, sizeof(Stroke), "Snapshot");
+            if ( !ls->strokes ) {
+                milton_die_gracefully("Milton ran out of memory :(");
+            }
+            i64 remaining = l->strokes.count;
+            for ( StrokeBucket* b = &l->strokes.root; b != NULL && remaining > 0; b = b->next ) {
+                i64 count = min(remaining, (i64)STROKELIST_BUCKET_COUNT);
+                for ( i64 i = 0; i < count; ++i ) {
+                    if ( b->data[i].num_points > 0 && b->data[i].num_points <= STROKE_MAX_POINTS ) {
+                        ls->strokes[ls->num_strokes++] = b->data[i];
+                    }
+                    else {
+                        milton_log("WARNING: Not saving a stroke of size %d\n", b->data[i].num_points);
+                    }
+                }
+                remaining -= count;
+            }
+        }
+    }
+
+    ColorPicker* picker = &milton->gui->picker;
+    s->picker_rgb = hsv_to_rgb(picker_get_primary_hsv(picker));
+    s->picker_data = picker->data;
+    for ( ColorButton* b = picker->color_buttons; b != NULL; b = b->next ) {
+        push(&s->button_colors, b->rgba);
+    }
+
+    memcpy(s->brushes, milton->brushes, sizeof(s->brushes));
+    memcpy(s->brush_sizes, milton->brush_sizes, sizeof(s->brush_sizes));
+
+    if ( milton->canvas->history.count > 0 ) {
+        reserve(&s->history, milton->canvas->history.count + 1);
+        s->history.count = milton->canvas->history.count;
+        memcpy(s->history.data, milton->canvas->history.data, (size_t)s->history.count * sizeof(HistoryElement));
+    }
+
+    s->grid_rows = milton->grid_rows;
+    s->grid_columns = milton->grid_columns;
+
+    return s;
+}
+
+void
+milton_free_snapshot(CanvasSnapshot* s)
+{
+    for ( LayerSnapshot* l = begin(s->layers); l != end(s->layers); ++l ) {
+        release(&l->effects);
+        if ( l->strokes ) {
+            mlt_free(l->strokes, "Snapshot");
+        }
+    }
+    release(&s->layers);
+    release(&s->button_colors);
+    release(&s->history);
+    mlt_free(s, "Snapshot");
+}
+
 u64
-milton_save(Milton* milton)
+milton_write_snapshot(MiltonPersist* persist, CanvasSnapshot* snapshot)
 {
     begin_data_tracking();
     // Declaring variables here to silence compiler warnings about GOTO jumping declarations.
     i32 history_count = 0;
     u32 milton_binary_version = 0;
-    milton->flags |= MiltonStateFlags_LAST_SAVE_FAILED;  // Assume failure. Remove flag on success.
+    persist->last_save_failed = true;
 
     int pid = (int)getpid();
     PATH_CHAR tmp_fname[MAX_PATH] = {};
-    PATH_SNPRINTF(tmp_fname, MAX_PATH, TO_PATH_STR("%s.mlt_tmp_%d"), milton->persist->mlt_file_path, pid);
+    PATH_SNPRINTF(tmp_fname, MAX_PATH, TO_PATH_STR("%s.mlt_tmp_%d"), snapshot->file_path, pid);
 
     FILE* fd = platform_fopen(tmp_fname, TO_PATH_STR("wb"));
 
@@ -490,15 +605,15 @@ milton_save(Milton* milton)
         u32 milton_magic = MILTON_MAGIC_NUMBER;
 
         if ( write_data(&milton_magic, sizeof(u32), 1, fd) ) {
-            milton_binary_version = milton->persist->mlt_binary_version;
-            i32 num_layers = layer::number_of_layers(milton->canvas->root_layer);
+            milton_binary_version = snapshot->binary_version;
+            i32 num_layers = (i32)snapshot->layers.count;
 
-            mlt_assert(sizeof(CanvasView) == milton->view->size);
+            mlt_assert(sizeof(CanvasView) == snapshot->view.size);
 
             if ( write_data(&milton_binary_version, sizeof(u32), 1, fd) &&
-                 write_data(milton->view, sizeof(CanvasView), 1, fd) &&
+                 write_data(&snapshot->view, sizeof(CanvasView), 1, fd) &&
                  write_data(&num_layers, sizeof(i32), 1, fd) &&
-                 write_data(&milton->canvas->layer_guid, sizeof(i32), 1, fd) ) {
+                 write_data(&snapshot->layer_guid, sizeof(i32), 1, fd) ) {
 
                 //
                 // Layer contents
@@ -506,13 +621,14 @@ milton_save(Milton* milton)
 
                 bool could_write_layer_contents = true;
 
-                for ( Layer* layer = milton->canvas->root_layer;
-                      could_write_layer_contents && layer;
-                      layer=layer->next  ) {
-                    if ( layer->strokes.count > INT_MAX ) {
+                for ( i32 layer_i = 0;
+                      could_write_layer_contents && layer_i < num_layers;
+                      ++layer_i ) {
+                    LayerSnapshot* layer = &snapshot->layers.data[layer_i];
+                    if ( layer->num_strokes > INT_MAX ) {
                         milton_die_gracefully("FATAL. Number of strokes in layer greater than can be stored in file format. ");
                     }
-                    i32 num_strokes = (i32)layer->strokes.count;
+                    i32 num_strokes = (i32)layer->num_strokes;
                     char* name = layer->name;
                     i32 len = (i32)(strlen(name) + 1);
 
@@ -527,22 +643,17 @@ milton_save(Milton* milton)
                         for ( i32 stroke_i = 0;
                               could_write_strokes && stroke_i < num_strokes;
                               ++stroke_i ) {
-                            Stroke* stroke = get(&layer->strokes, stroke_i);
-                            mlt_assert(stroke->num_points > 0);
-                            if ( stroke->num_points > 0 && stroke->num_points <= STROKE_MAX_POINTS ) {
-                                i32 size_of_brush = sizeof(Brush);
-                                if ( !write_data(&size_of_brush, sizeof(i32), 1, fd ) ||
-                                     !write_data(&stroke->brush, sizeof(Brush), 1, fd) ||
-                                     !write_data(&stroke->flags, sizeof(stroke->flags), 1, fd) ||
-                                     !write_data(&stroke->num_points, sizeof(i32), 1, fd) ||
-                                     !write_data(stroke->points, sizeof(v2l), (size_t)stroke->num_points, fd) ||
-                                     !write_data(stroke->pressures, sizeof(f32), (size_t)stroke->num_points, fd) ||
-                                     !write_data(&stroke->layer_id, sizeof(i32), 1, fd) ) {
-                                    could_write_strokes = false;
-                                    break;
-                                }
-                            } else {
-                                milton_log("WARNING: Trying to write a stroke of size %d\n", stroke->num_points);
+                            Stroke* stroke = &layer->strokes[stroke_i];
+                            i32 size_of_brush = sizeof(Brush);
+                            if ( !write_data(&size_of_brush, sizeof(i32), 1, fd ) ||
+                                 !write_data(&stroke->brush, sizeof(Brush), 1, fd) ||
+                                 !write_data(&stroke->flags, sizeof(stroke->flags), 1, fd) ||
+                                 !write_data(&stroke->num_points, sizeof(i32), 1, fd) ||
+                                 !write_data(stroke->points, sizeof(v2l), (size_t)stroke->num_points, fd) ||
+                                 !write_data(stroke->pressures, sizeof(f32), (size_t)stroke->num_points, fd) ||
+                                 !write_data(&stroke->layer_id, sizeof(i32), 1, fd) ) {
+                                could_write_strokes = false;
+                                break;
                             }
                         }
                     } else {
@@ -553,12 +664,9 @@ milton_save(Milton* milton)
                         could_write_effects = false;
                     }
                     else {
-                        i64 num_effects = 0;
-                        for ( LayerEffect* e = layer->effects; e != NULL; e = e->next ) {
-                            ++num_effects;
-                        }
+                        i64 num_effects = layer->effects.count;
                         if ( write_data(&num_effects, sizeof(num_effects), 1, fd) ) {
-                            for ( LayerEffect* e = layer->effects; e != NULL; e = e->next ) {
+                            for ( LayerEffect* e = begin(layer->effects); e != end(layer->effects); ++e ) {
                                 if ( write_data(&e->type, sizeof(e->type), 1, fd) &&
                                      write_data(&e->enabled, sizeof(e->enabled), 1, fd) ) {
                                     switch (e->type) {
@@ -584,11 +692,11 @@ milton_save(Milton* milton)
                 if ( could_write_layer_contents ) {
                     b32 could_write_picker = true;
                     if ( milton_binary_version >= 5 ) {
-                        v3f rgb = hsv_to_rgb(picker_get_primary_hsv(&milton->gui->picker));
+                        v3f rgb = snapshot->picker_rgb;
                         could_write_picker = write_data(&rgb, sizeof(rgb), 1, fd);
                     }
                     else {
-                        could_write_picker = write_data(&milton->gui->picker.data, sizeof(PickerData), 1, fd);
+                        could_write_picker = write_data(&snapshot->picker_data, sizeof(PickerData), 1, fd);
                     }
 
                     //
@@ -597,19 +705,10 @@ milton_save(Milton* milton)
                     b32 could_write_buttons = true;
 
                     if ( could_write_picker ) {
-                        i32 button_count = 0;
-                        MiltonGui* gui = milton->gui;
-                        // Count buttons
-                        for (ColorButton* b = gui->picker.color_buttons; b!= NULL; b = b->next, button_count++) { }
-                        // Write
-                        could_write_buttons = write_data(&button_count, sizeof(i32), 1, fd);
-                        if ( could_write_buttons ) {
-                            for ( ColorButton* b = gui->picker.color_buttons;
-                                  could_write_buttons && b!= NULL;
-                                  b = b->next ) {
-                                could_write_buttons = write_data(&b->rgba, sizeof(v4f), 1, fd);
-                            }
-                        }
+                        i32 button_count = (i32)snapshot->button_colors.count;
+                        could_write_buttons =
+                                write_data(&button_count, sizeof(i32), 1, fd) &&
+                                write_data(snapshot->button_colors.data, sizeof(v4f), (size_t)button_count, fd);
                     }
                     else {
                         could_write_buttons = false;
@@ -624,17 +723,17 @@ milton_save(Milton* milton)
 
                         i32 size_of_brush = sizeof(Brush);
 
-                        u16 num_brushes = 3;  // Brush, eraser, primitive.
+                        u16 num_brushes = NUM_SAVED_BRUSHES;
                         if ( !write_data(&num_brushes, sizeof(num_brushes), 1, fd) ||
                              !write_data(&size_of_brush, sizeof(i32), 1, fd) ||
-                             !write_data(&milton->brushes, sizeof(Brush), num_brushes, fd) ||
-                             !write_data(&milton->brush_sizes, sizeof(i32), num_brushes, fd) ) {
+                             !write_data(snapshot->brushes, sizeof(Brush), num_brushes, fd) ||
+                             !write_data(snapshot->brush_sizes, sizeof(i32), num_brushes, fd) ) {
                             could_write_brushes = false;
                         }
 
                         if ( could_write_brushes ) {
-                            history_count = (i32)milton->canvas->history.count;
-                            if ( milton->canvas->history.count > INT_MAX ) {
+                            history_count = (i32)snapshot->history.count;
+                            if ( snapshot->history.count > INT_MAX ) {
                                 history_count = 0;
                             }
 
@@ -643,7 +742,7 @@ milton_save(Milton* milton)
                             //
 
                             if ( write_data(&history_count, sizeof(history_count), 1, fd) &&
-                                 write_data(milton->canvas->history.data, sizeof(*milton->canvas->history.data), (size_t)history_count, fd) ) {
+                                 write_data(snapshot->history.data, sizeof(*snapshot->history.data), (size_t)history_count, fd) ) {
 
                                 //
                                 // Layer alpha
@@ -651,15 +750,13 @@ milton_save(Milton* milton)
                                 b32 could_write_layer_alpha = true;
 
                                 if ( milton_binary_version >= 3 ) {
-                                    Layer* l = milton->canvas->root_layer;
                                     for ( i64 i = 0;
                                           could_write_layer_alpha && i < num_layers;
                                           ++i ) {
-                                        mlt_assert(l);
-                                        if ( !write_data(&l->alpha, sizeof(l->alpha), 1, fd) ) {
+                                        f32 alpha = snapshot->layers.data[i].alpha;
+                                        if ( !write_data(&alpha, sizeof(alpha), 1, fd) ) {
                                             could_write_layer_alpha = false;
                                         }
-                                        l = l->next;
                                     }
                                 }
 
@@ -672,8 +769,8 @@ milton_save(Milton* milton)
                                   b32 could_write_grid_sizes = true;
 
                                   if ( milton_binary_version >= 10 ) {
-                                    if ( !write_data(&milton->grid_rows, sizeof(milton->grid_rows), 1, fd) ||
-                                         !write_data(&milton->grid_columns, sizeof(milton->grid_columns), 1, fd) ) {
+                                    if ( !write_data(&snapshot->grid_rows, sizeof(snapshot->grid_rows), 1, fd) ||
+                                         !write_data(&snapshot->grid_columns, sizeof(snapshot->grid_columns), 1, fd) ) {
                                       could_write_grid_sizes = false;
                                     }
                                   }
@@ -700,13 +797,19 @@ milton_save(Milton* milton)
                     platform_dialog("Milton failed to write to the file!", "Save error.");
                 }
                 else {
-                    if ( platform_move_file(tmp_fname, milton->persist->mlt_file_path) ) {
+                    if ( platform_move_file(tmp_fname, snapshot->file_path) ) {
                         //  \o/
-                        milton_save_postlude(milton);
+                        persist->last_save_time = platform_get_walltime();
+                        persist->last_save_stroke_count = 0;
+                        for ( LayerSnapshot* l = begin(snapshot->layers); l != end(snapshot->layers); ++l ) {
+                            persist->last_save_stroke_count += l->num_strokes;
+                        }
+                        persist->last_save_failed = false;
+                        persist->move_file_failed = false;
                     }
                     else {
                         milton_log("Could not move file. Moving on. Avoiding this save.\n");
-                        milton->flags |= MiltonStateFlags_MOVE_FILE_FAILED;
+                        persist->move_file_failed = true;
                     }
                 }
             }
@@ -716,6 +819,7 @@ milton_save(Milton* milton)
         }
         else {
             milton_log("File IO error. Error code %d. \n", file_error);
+            fclose(fd);
         }
 
 
@@ -724,6 +828,18 @@ milton_save(Milton* milton)
         milton_die_gracefully("Could not create file for saving! ");
     }
     u64 bytes_written = end_data_tracking();
+    return bytes_written;
+}
+
+u64
+milton_save(Milton* milton)
+{
+    SDL_LockMutex(milton->persist->file_mutex);
+    CanvasSnapshot* snapshot = milton_take_snapshot(milton);
+    u64 bytes_written = milton_write_snapshot(milton->persist, snapshot);
+    milton_free_snapshot(snapshot);
+    SDL_UnlockMutex(milton->persist->file_mutex);
+
     return bytes_written;
 }
 
@@ -786,83 +902,67 @@ write_func(void* context, void* data, int size)
     }
 }
 
-void
-milton_save_buffer_to_file(PATH_CHAR* fname, u8* buffer, i32 w, i32 h)
+static b32
+has_extension(PATH_CHAR* fname, PATH_CHAR* extension)
 {
-    int len = 0;
-    {
-        size_t sz = PATH_STRLEN(fname);
-        if ( sz > ((1u << 31) -1) ) {
-            milton_die_gracefully("A really, really long file name. This shouldn't happen.");
-        }
-        len = (int)sz;
-    }
-    size_t ext_sz = ( len+1 ) * sizeof(PATH_CHAR);
-    PATH_CHAR* fname_copy = (PATH_CHAR*)mlt_calloc(ext_sz, 1, "Strings");
-    fname_copy[0] = '\0';
-    PATH_STRCPY(fname_copy, fname);
+    size_t len = PATH_STRLEN(fname);
+    size_t ext_len = PATH_STRLEN(extension);
 
-    // NOTE: This should work with unicode.
-    int ext_len = 0;
-    PATH_CHAR* ext = fname_copy + len;
-    b32 found = false;
-    {
-        int safety = len;
-        while ( *--ext != '.' ) {
-            if( safety-- == 0 ) {
-                break;
-            }
-        }
-        if ( safety > 0 ) {
-            found = true;
-            ext_len = len - safety;
-            ++ext;
-        }
+    b32 result = len > ext_len && fname[len - ext_len - 1] == '.';
+    for ( size_t i = 0; result && i < ext_len; ++i ) {
+        result = PATH_TOLOWER(fname[len - ext_len + i]) == extension[i];
+    }
+    return result;
+}
+
+b32
+milton_save_buffer_to_file(PATH_CHAR* fname, u8* buffer, i32 w, i32 h, v3f background_color)
+{
+    b32 is_png = has_extension(fname, TO_PATH_STR("png"));
+    b32 is_jpg = has_extension(fname, TO_PATH_STR("jpg")) || has_extension(fname, TO_PATH_STR("jpeg"));
+
+    if ( !is_png && !is_jpg ) {
+        platform_dialog("The file name must end in .png, .jpg or .jpeg. Nothing was saved.", "Error");
+        return false;
     }
 
-    if ( found ) {
-        for ( int i = 0; i < ext_len; ++i ) {
-            PATH_CHAR c = ext[i];
-            ext[i] = PATH_TOLOWER(c);
+    if ( is_jpg ) {
+        for ( i64 i = 0; i < (i64)w * h; ++i ) {
+            u8* p = buffer + 4*i;
+            for ( int c = 0; c < 3; ++c ) {
+                p[c] = (u8)((p[c] * p[3] + background_color.d[c] * 255.0f * (255 - p[3])) / 255.0f + 0.5f);
+            }
+            p[3] = 255;
         }
+    }
 
-        FILE* fd = NULL;
+    FILE* fd = platform_fopen(fname, TO_PATH_STR("wb"));
+    if ( !fd ) {
+        platform_dialog("Could not open file", "Error");
+        return false;
+    }
 
-        fd = platform_fopen(fname, TO_PATH_STR("wb"));
-
-        if ( fd ) {
-            if ( !PATH_STRCMP(ext, TO_PATH_STR("png")) ) {
-                stbi_write_png_to_func(write_func, &fd, w, h, 4, buffer, 0);
-            }
-            else if ( !PATH_STRCMP(ext, TO_PATH_STR("jpg")) || !PATH_STRCMP(ext, TO_PATH_STR("jpeg")) ) {
-                tje_encode_with_func(write_func, &fd, 3, w, h, 4, buffer);
-            }
-            else {
-                platform_dialog("File extension not handled by Milton\n", "Info");
-            }
-
-            // !! fd might have been set to NULL if write_func failed.
-            if ( fd ) {
-                if ( ferror(fd) ) {
-                    platform_dialog("Unknown error when writing to file :(", "Unknown error");
-                }
-                else {
-                    platform_dialog("Image exported successfully!", "Success");
-                }
-                fclose(fd);
-            }
-            else {
-                platform_dialog("File created, but there was an error writing to it.", "Error");
-            }
-        }
-        else {
-            platform_dialog ( "Could not open file", "Error" );
-        }
+    int encoded = 0;
+    if ( is_png ) {
+        encoded = stbi_write_png_to_func(write_func, &fd, w, h, 4, buffer, 0);
     }
     else {
-        platform_dialog("File name missing extension!\n", "Error");
+        encoded = tje_encode_with_func(write_func, &fd, 3, w, h, 4, buffer);
     }
-    mlt_free(fname_copy, "Strings");
+
+    // !! fd might have been set to NULL if write_func failed.
+    b32 ok = encoded && fd && !ferror(fd);
+    if ( fd && fclose(fd) != 0 ) {
+        ok = false;
+    }
+
+    if ( ok ) {
+        platform_dialog("Image exported successfully!", "Success");
+    }
+    else {
+        platform_dialog("The image could not be saved. The file is incomplete.", "Error");
+    }
+    return ok;
 }
 
 b32
@@ -914,8 +1014,6 @@ platform_settings_save(PlatformSettings* prefs)
     }
 }
 
-// Reads settings from before the last `num_missing` key actions existed (Action_SWAP_COLORS and
-// Action_FIT_LAYER). They moved the bindings that come after them.
 static b32
 read_settings_with_missing_actions(MiltonSettings* settings, FILE* fd, int num_missing)
 {
@@ -928,7 +1026,6 @@ read_settings_with_missing_actions(MiltonSettings* settings, FILE* fd, int num_m
         settings->background_color = old.background_color;
         settings->peek_out_increment = old.peek_out_increment;
 
-        // The missing actions get their default keys.
         Binding* bindings = settings->bindings.bindings;
         set_default_bindings(&settings->bindings);
 
@@ -940,7 +1037,7 @@ read_settings_with_missing_actions(MiltonSettings* settings, FILE* fd, int num_m
             for ( int m = first_missing; m <= Action_FIT_LAYER; ++m ) {
                 if ( b.action != Action_NONE
                      && b.bound_key == bindings[m].bound_key && b.modifiers == bindings[m].modifiers ) {
-                    bindings[m].bound_key = Binding::UNBOUND;  // The user is using this key for something else.
+                    bindings[m].bound_key = Binding::UNBOUND;
                 }
             }
             bindings[i < first_missing ? i : i + num_missing] = b;

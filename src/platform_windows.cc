@@ -418,6 +418,10 @@ static PATH_CHAR* win32_filter_strings_image =
     L"JPEG file\0" L"*.jpg\0"
     L"\0";
 
+static PATH_CHAR* win32_filter_strings_svg =
+    L"SVG file\0" L"*.svg\0"
+    L"\0";
+
 static PATH_CHAR* win32_filter_strings_milton =
     L"MLT file\0" L"*.mlt\0"
     L"\0";
@@ -431,6 +435,10 @@ win32_set_OFN_filter(OPENFILENAMEW* ofn, FileKind kind)
     case FileKind_IMAGE: {
         ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_image;
         ofn->lpstrDefExt = L"jpg";
+    } break;
+    case FileKind_SVG: {
+        ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_svg;
+        ofn->lpstrDefExt = L"svg";
     } break;
     case FileKind_MILTON_CANVAS: {
         ofn->lpstrFilter = (LPCWSTR)win32_filter_strings_milton;
@@ -530,6 +538,10 @@ platform_dialog_yesnocancel(char* info, char* title)
 void
 platform_dialog(char* info, char* title)
 {
+#if defined(TESTING)
+    printf("[%s] %s\n", title, info);
+    return;
+#endif
     platform_cursor_show();
     MessageBoxA( NULL, //_In_opt_ HWND    hWnd,
                  (LPCSTR)info, // _In_opt_ LPCTSTR lpText,
@@ -638,6 +650,12 @@ platform_move_file(PATH_CHAR* src, PATH_CHAR* dest)
 void
 platform_fname_at_config(PATH_CHAR* fname, size_t len)
 {
+#if defined(TESTING)
+    PATH_CHAR test_fname[MAX_PATH] = {};
+    PATH_SNPRINTF(test_fname, MAX_PATH, TO_PATH_STR("TEST_config_%s"), fname);
+    PATH_STRNCPY(fname, test_fname, len);
+    return;
+#endif
     //PATH_CHAR* base = SDL_GetPrefPath("MiltonPaint", "data");
     WCHAR path[MAX_PATH];
     WCHAR* worg = L"MiltonPaint";

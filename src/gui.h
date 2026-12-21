@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "svg_export.h"
 #include "utils.h"
 #include "vector.h"
 
@@ -58,11 +59,6 @@ struct ColorPicker
 
     int flags;  // ColorPickerFlags
 
-    // `data` holds the primary color, which the left mouse button paints with.
-    // The right mouse button paints with the secondary color.
-    //
-    // Using the picker with the right button edits the secondary color. While that happens the two
-    // are exchanged, so that the wheel and the triangle show the color that is being edited.
     v3f secondary_hsv;
     b32 editing_secondary;
 };
@@ -122,6 +118,9 @@ struct MiltonGui
 
     Exporter exporter;
 
+    b32 show_svg_export;
+    SvgExportOptions svg_options;
+
     v2i preview_pos;  // If rendering brush preview, this is where to do it.
     v2i preview_pos_prev;  // Keep the previous position to clear the canvas.
 
@@ -148,7 +147,6 @@ void                gui_toggle_help(MiltonGui* gui);
 v3f                 gui_get_picker_rgb(MiltonGui* gui);
 
 // Returns true if the GUI consumed input. False if the GUI wasn't affected
-// is_secondary: The input comes from the right mouse button.
 b32                 gui_consume_input(MiltonGui* gui, MiltonInput const* input, b32 is_secondary);
 void                gui_imgui_set_ungrabbed(MiltonGui* gui);
 void                gui_picker_from_rgb(ColorPicker* picker, v3f rgb);
@@ -170,7 +168,7 @@ void    picker_set_hsv(ColorPicker* picker, v3f hsv);
 v3f     picker_get_primary_hsv(ColorPicker const* picker);
 v3f     picker_get_secondary_hsv(ColorPicker const* picker);
 void    picker_swap_colors(ColorPicker* picker);
-b32     picker_stop_editing_secondary(ColorPicker* picker);  // Returns true if the picker changed.
+b32     picker_stop_editing_secondary(ColorPicker* picker);
 Rect    get_bounds_for_picker_and_colors(ColorPicker* picker);
 // When a selected color is used in a stroke, call this to update the color
 // button list.

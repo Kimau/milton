@@ -6,6 +6,7 @@
 #include "platform.h"
 
 struct Milton;
+struct CanvasSnapshot;
 struct MiltonSettings;
 
 struct MiltonPersist
@@ -18,6 +19,9 @@ struct MiltonPersist
                                         // when the mlt file gets large.
                                         // Check that all the strokes are saved at quit time in case
                                         // the last MoveFileEx failed.
+    b32         last_save_failed;
+    b32         move_file_failed;
+    SDL_mutex*  file_mutex;  // Lock canvas_mutex first.
     float target_MB_per_sec;
 
     sz bytes_to_last_block;
@@ -28,7 +32,11 @@ PATH_CHAR* milton_get_last_canvas_fname();
 void milton_load(Milton* milton);
 u64 milton_save(Milton* milton);
 
-void milton_save_buffer_to_file(PATH_CHAR* fname, u8* buffer, i32 w, i32 h);
+CanvasSnapshot* milton_take_snapshot(Milton* milton);
+u64 milton_write_snapshot(MiltonPersist* persist, CanvasSnapshot* snapshot);
+void milton_free_snapshot(CanvasSnapshot* snapshot);
+
+b32 milton_save_buffer_to_file(PATH_CHAR* fname, u8* buffer, i32 w, i32 h, v3f background_color);
 
 b32  platform_settings_load(PlatformSettings* prefs);
 void platform_settings_save(PlatformSettings* prefs);

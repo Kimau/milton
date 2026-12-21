@@ -21,6 +21,7 @@ typedef uint32_t    u32;
 typedef uint64_t    u64;
 
 typedef float       f32;
+typedef double      f64;
 
 typedef size_t      sz;
 
@@ -51,7 +52,13 @@ typedef i32         b32;
 #if defined(mlt_assert)
 #error mlt_assert already defined
 #else
-    #if defined(_WIN32)
+    #if defined(TESTING)
+    #define mlt_assert(expr)  do { if (!(bool)(expr)) {  \
+                                     fprintf(stderr, "Assertion: %s - %s:%d\n", #expr, __FILE__, __LINE__);  \
+                                     exit(EXIT_FAILURE); \
+                                 } } while(0)
+    #define mlt_assert_without_msgbox(expr)  mlt_assert(expr)
+    #elif defined(_WIN32)
     #define mlt_assert(expr)  do { if (!(bool)(expr)) {  \
                                     MessageBox(NULL,"Assertion: " #expr "-" __FILE__, "Assertion", MB_OK);\
                                      __debugbreak(); \

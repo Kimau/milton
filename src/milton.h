@@ -111,7 +111,7 @@ struct MiltonSettings
 struct Eyedropper
 {
     u8* buffer;
-    v3f original_hsv;  // Primary color before using the eyedropper.
+    v3f original_hsv;
 };
 
 struct SmoothFilter
@@ -119,6 +119,9 @@ struct SmoothFilter
     b32 first;
     v2f prediction;
     v2l center;
+
+    v2l last_canvas_point;
+    f32 last_pressure;
 };
 
 enum PeekOutFlags
@@ -176,7 +179,7 @@ struct TransformMode
     TransformModeFSM fsm;
     v2f last_point;
 
-    v2i start_point;        // Where the cursor stays.
+    v2i start_point;
     v2i last_cursor_point;
 };
 
@@ -192,6 +195,7 @@ struct Milton
     i64         save_flag;   // See SaveEnum
     SDL_cond*   save_cond;
     SDL_Thread* save_thread;
+    SDL_mutex*  canvas_mutex;
 #endif
     PlatformState* platform;
 
@@ -206,7 +210,6 @@ struct Milton
 
     Stroke      working_stroke;
 
-    // Holding the brush key draws a line from where the last brush stroke ended.
     b32         has_last_lift;
     v2l         last_lift;
     b32         line_preview_visible;
@@ -270,8 +273,6 @@ enum MiltonStateFlags
                                             // 1 << 6 unused
                                             // 1 << 7 unused
                                             // 1 << 8 unused
-    MiltonStateFlags_LAST_SAVE_FAILED       = 1 << 9,
-    MiltonStateFlags_MOVE_FILE_FAILED       = 1 << 10,
     MiltonStateFlags_BRUSH_SMOOTHING        = 1 << 11,
 };
 
@@ -329,8 +330,6 @@ void milton_set_default_canvas_file(Milton* milton);
 void milton_set_last_canvas_fname(PATH_CHAR* last_fname);
 void milton_unset_last_canvas_fname();
 
-void milton_save_postlude(Milton* milton);
-
 
 void milton_reset_canvas(Milton* milton);
 void milton_reset_canvas_and_set_default(Milton* milton);
@@ -351,7 +350,7 @@ void    milton_increase_brush_size(Milton* milton);
 void    milton_decrease_brush_size(Milton* milton);
 float   milton_get_brush_alpha(Milton const* milton);
 void    milton_set_brush_alpha(Milton* milton, float alpha);
-void    milton_swap_colors(Milton* milton);  // Exchange the primary and secondary colors.
+void    milton_swap_colors(Milton* milton);
 
 // Returns false if the pan_delta moves the pan vector outside of the canvas.
 void milton_resize_and_pan(Milton* milton, v2l pan_delta, v2i new_screen_size);
@@ -381,7 +380,6 @@ void milton_toggle_brush_smoothing(Milton* milton);
 void peek_out_trigger_start(Milton* milton, int flags/* PeekOutFlags*/ = 0);
 void peek_out_trigger_stop(Milton* milton);
 
-// Zoom and pan so that the strokes of the current layer fill the window.
 void milton_fit_working_layer(Milton* milton);
 
 void transform_start(Milton* milton, v2i pointer);

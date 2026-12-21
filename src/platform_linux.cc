@@ -108,6 +108,11 @@ linux_set_GTK_filter(GtkFileChooser* chooser, GtkFileFilter* filter, FileKind ki
             gtk_file_filter_add_pattern(filter, "*.[jJ][pP][eE][gG]");
             gtk_file_chooser_add_filter(chooser, filter);
         } break;
+    case FileKind_SVG: {
+            gtk_file_filter_set_name(filter, "svg images (.svg)");
+            gtk_file_filter_add_pattern(filter, "*.[sS][vV][gG]");
+            gtk_file_chooser_add_filter(chooser, filter);
+        } break;
     case FileKind_MILTON_CANVAS: {
             gtk_file_filter_set_name(filter, "milton canvases (.mlt)");
             gtk_file_filter_add_pattern(filter, "*.[mM][lL][tT]");
@@ -322,7 +327,14 @@ platform_save_dialog(FileKind kind)
     linux_set_GTK_filter(chooser, filter, kind);
     gtk_file_chooser_set_do_overwrite_confirmation(chooser, TRUE);
     gtk_file_chooser_set_current_folder(chooser, getenv("HOME"));
-    gtk_file_chooser_set_current_name(chooser, kind == FileKind_IMAGE ? "untitled.jpg" : "untitled.mlt");
+    const char* name = "untitled.mlt";
+    if ( kind == FileKind_IMAGE ) {
+        name = "untitled.jpg";
+    }
+    else if ( kind == FileKind_SVG ) {
+        name = "untitled.svg";
+    }
+    gtk_file_chooser_set_current_name(chooser, name);
     gtk_window_set_keep_above(GTK_WINDOW(dialog), TRUE);
     if ( gtk_dialog_run(GTK_DIALOG(dialog)) != GTK_RESPONSE_ACCEPT ) {
         gtk_widget_destroy(dialog);

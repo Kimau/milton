@@ -15,7 +15,7 @@ pushd build
 cl /Zi ..\src\shadergen.cc %warnFlags%
 popd
 
-taskkill /f /im milton.exe
+if not "%1"=="test" taskkill /f /im milton.exe
 
 build\shadergen.exe
 
@@ -27,12 +27,12 @@ pushd build
          copy ..\Milton.rc Milton.rc
          rc Milton.rc
 
-set compiler_flags=/O2 /MTd /Zi %includeFlags% %warnFlags% /Femilton.exe /wd4217 /link ..\third_party\bin\%platform%\SDL2.lib OpenGL32.lib gdi32.lib shell32.lib comdlg32.lib ole32.lib oleAut32.lib winmm.lib advapi32.lib version.lib
+set compiler_flags=/O2 /MTd /Zi %includeFlags% %warnFlags% /wd4217 /link ..\third_party\bin\%platform%\SDL2.lib OpenGL32.lib gdi32.lib shell32.lib comdlg32.lib ole32.lib oleAut32.lib winmm.lib advapi32.lib version.lib
 
 if "%1"=="test" (
-   cl ..\src\unity_tests.cc %compiler_flags /SUBSYSTEM:Console
+   cl /Femilton_tests.exe ..\src\unity_tests.cc %compiler_flags% user32.lib imm32.lib /SUBSYSTEM:CONSOLE && .\milton_tests.exe
 ) else (
-   cl Milton.res ..\src\unity.cc %compiler_flags%
+   cl /Femilton.exe Milton.res ..\src\unity.cc %compiler_flags%
 )
 :: ..\third_party\bin\%platform%\SDL2.lib
 popd

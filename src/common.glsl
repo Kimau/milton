@@ -11,7 +11,7 @@ uniform mat2 u_rotation_inverse;
 uniform vec2 u_pan_center;
 uniform ivec2 u_zoom_center;
 uniform vec2  u_screen_size;
-uniform int   u_scale;
+uniform float u_scale;
 uniform int   u_radius;
 
 vec2
