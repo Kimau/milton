@@ -51,6 +51,45 @@ get_current_keyboard_layout()
     return layout;
 }
 
+static u32
+get_active_modifiers()
+{
+    u32 active_modifiers = 0;
+
+    SDL_Keymod m = SDL_GetModState();
+    if (m & KMOD_CTRL) { active_modifiers |= Modifier_CTRL; }
+    if (m & KMOD_SHIFT) { active_modifiers |= Modifier_SHIFT; }
+    if (m & KMOD_GUI) { active_modifiers |= Modifier_WIN; }
+    if (m & KMOD_ALT) { active_modifiers |= Modifier_ALT; }
+    if (SDL_GetKeyboardState(NULL)[SDL_SCANCODE_SPACE]) { active_modifiers |= Modifier_SPACE; }
+
+    return active_modifiers;
+}
+
+// The release binding of a drag doesn't trigger when another modifier is down, or when ImGui has
+// the keyboard. Drags hold the mouse cursor in place, so make sure they always end.
+static void
+stop_drag_if_modifier_released(Milton* milton)
+{
+    Binding* bindings = milton->settings->bindings.bindings;
+    u32 active_modifiers = get_active_modifiers();
+
+    auto is_released = [&](BindableAction action) {
+        u32 modifiers = bindings[action].modifiers;
+        return (active_modifiers & modifiers) != modifiers;
+    };
+
+    if ( milton->current_mode == MiltonMode::DRAG_BRUSH_SIZE && is_released(Action_DRAG_BRUSH_SIZE) ) {
+        drag_brush_size_stop(milton);
+    }
+    else if ( milton->current_mode == MiltonMode::DRAG_ZOOM && is_released(Action_DRAG_ZOOM) ) {
+        drag_zoom_stop(milton);
+    }
+    else if ( milton->current_mode == MiltonMode::TRANSFORM && is_released(Action_TRANSFORM) ) {
+        transform_stop(milton);
+    }
+}
+
 void
 shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, MiltonInput* input, b32 is_keyup)
 {
@@ -68,7 +107,6 @@ shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, M
     else {
         MiltonBindings* bindings = &milton->settings->bindings;
 
-        SDL_Keymod m = SDL_GetModState();
         SDL_Keycode k = event->key.keysym.sym;
 
         i8 active_key = 0;
@@ -108,13 +146,7 @@ shortcut_handle_key(Milton* milton, PlatformState* platform, SDL_Event* event, M
             }
         }
 
-        u32 active_modifiers = 0;
-
-        if (m & KMOD_CTRL) { active_modifiers |= Modifier_CTRL; }
-        if (m & KMOD_SHIFT) { active_modifiers |= Modifier_SHIFT; }
-        if (m & KMOD_GUI) { active_modifiers |= Modifier_WIN; }
-        if (m & KMOD_ALT) { active_modifiers |= Modifier_ALT; }
-        if (SDL_GetKeyboardState(NULL)[SDL_SCANCODE_SPACE]) { active_modifiers |= Modifier_SPACE; }
+        u32 active_modifiers = get_active_modifiers();
 
         if (is_keyup) {
 
@@ -370,6 +402,8 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     break;
                 }
 
+                platform->pointer_is_pen_or_touch = (event.motion.which == SDL_TOUCH_MOUSEID);
+
                 input_point = {event.motion.x, event.motion.y};
 
                 platform_point_to_pixel_i(platform, &input_point);
@@ -455,7 +489,9 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     if ( event.window.windowID != platform->window_id ) {
                         break;
                     }
-                    if ( milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE ) {
+                    if ( milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE &&
+                         milton->current_mode != MiltonMode::DRAG_ZOOM &&
+                         milton->current_mode != MiltonMode::TRANSFORM ) {
                         platform_cursor_show();
                     }
                     break;
@@ -769,6 +805,8 @@ milton_main(bool is_fullscreen, char* file_to_open)
         ImGuiIO& imgui_io = ImGui::GetIO();
 
         MiltonInput milton_input = sdl_event_loop(milton, &platform);
+
+        stop_drag_if_modifier_released(milton);
 
         // Handle pen orientation to switch to eraser or pen.
         if ( EasyTab != NULL && EasyTab->PenInProximity ) {

@@ -146,15 +146,18 @@ struct RenderSettings
 
 struct MiltonDragBrush
 {
-    i32 start_size;
+    f32 size;
     i32 brush_idx;
     v2i start_point;
+    v2i last_point;
 };
 
 struct MiltonDragZoom
 {
     i64 start_size;
+    double size;
     v2i start_point;
+    v2i last_point;
     v2i new_zoom_center;
 };
 
@@ -168,6 +171,9 @@ struct TransformMode
 {
     TransformModeFSM fsm;
     v2f last_point;
+
+    v2i start_point;        // Where the cursor stays.
+    v2i last_cursor_point;
 };
 
 struct Milton

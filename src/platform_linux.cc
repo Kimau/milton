@@ -383,6 +383,8 @@ platform_cursor_get_position(PlatformState* platform)
 void
 platform_cursor_set_position(PlatformState* platform, v2i pos)
 {
+    platform->pointer = pos;
+
     SDL_WarpMouseInWindow(platform->window, pos.x, pos.y);
     // Pending mouse move events will have the cursor close
     // to where it was before we set it.

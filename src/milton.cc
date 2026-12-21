@@ -1253,6 +1253,38 @@ peek_out_tick(Milton* milton, MiltonInput const* input)
     }
 }
 
+// Dragging with a modifier key keeps the mouse cursor in place, so that it
+// can't run out of the window.
+//
+// Pens and fingers are left alone. They report where they are instead of how
+// far they moved, so moving the cursor back would add the same distance again
+// on every update.
+static b32
+drag_should_hold_cursor(Milton* milton)
+{
+#if defined(__MACH__)
+    return false;  // TODO: Needs platform_cursor_{get,set}_position
+#else
+    return !milton->platform->pointer_is_pen_or_touch
+           && !(EasyTab && EasyTab->PenInProximity);
+#endif
+}
+
+// Returns how far the cursor moved since the last call.
+static v2i
+drag_cursor_delta(Milton* milton, v2i start_point, v2i* last_point)
+{
+    v2i point = platform_cursor_get_position(milton->platform);
+    v2i delta = point - *last_point;
+    *last_point = point;
+
+    if ( drag_should_hold_cursor(milton) && !(point == start_point) ) {
+        platform_cursor_set_position(milton->platform, start_point);
+        *last_point = start_point;
+    }
+    return delta;
+}
+
 void
 drag_brush_size_start(Milton* milton, v2i pointer)
 {
@@ -1261,7 +1293,8 @@ drag_brush_size_start(Milton* milton, v2i pointer)
         milton->drag_brush->brush_idx = milton_get_brush_enum(milton);
         i32 size = milton_get_brush_radius(milton);
         milton->drag_brush->start_point = platform_cursor_get_position(milton->platform);
-        milton->drag_brush->start_size = size;
+        milton->drag_brush->last_point = milton->drag_brush->start_point;
+        milton->drag_brush->size = size;
         milton_enter_mode(milton, MiltonMode::DRAG_BRUSH_SIZE);
     }
 }
@@ -1281,14 +1314,10 @@ drag_brush_size_tick(Milton* milton, MiltonInput const* input)
 {
     MiltonDragBrush* drag = milton->drag_brush;
     f32 drag_factor = 0.5f;
-    i64 mouse_x = platform_cursor_get_position(milton->platform).x;
+    v2i delta = drag_cursor_delta(milton, drag->start_point, &drag->last_point);
 
-    f32 new_size = drag->start_size + drag_factor * (mouse_x - drag->start_point.x);
-    if ( new_size < 1 )
-        new_size = 1;
-    if ( new_size > 300 )
-        new_size = 300;
-    milton_set_brush_size_for_enum(milton, static_cast<i32>(new_size), drag->brush_idx);
+    drag->size = clamp(drag->size + drag_factor * delta.x, 1, MILTON_MAX_BRUSH_SIZE);
+    milton_set_brush_size_for_enum(milton, static_cast<i32>(drag->size), drag->brush_idx);
     milton_update_brushes(milton);
 }
 
@@ -1299,7 +1328,9 @@ drag_zoom_start(Milton* milton, v2i pointer)
          current_mode_is_for_drawing(milton) ) {
         i64 size = milton->view->scale;
         milton->drag_zoom->start_point = platform_cursor_get_position(milton->platform);
+        milton->drag_zoom->last_point = milton->drag_zoom->start_point;
         milton->drag_zoom->start_size = size;
+        milton->drag_zoom->size = size;
         milton->drag_zoom->new_zoom_center = milton->platform->pointer;
         milton_enter_mode(milton, MiltonMode::DRAG_ZOOM);
     }
@@ -1320,17 +1351,15 @@ drag_zoom_tick(Milton* milton, MiltonInput const* input)
 {
     MiltonDragZoom* drag = milton->drag_zoom;
     f32 drag_factor = 100.0f * ( static_cast<f32>(drag->start_size) / VIEW_SCALE_LIMIT );
-    i64 mouse_x = platform_cursor_get_position(milton->platform).x;
+    v2i delta = drag_cursor_delta(milton, drag->start_point, &drag->last_point);
 
-    i64 new_size = drag->start_size + drag_factor * -(mouse_x - drag->start_point.x );
+    drag->size -= drag_factor * delta.x;
+    if ( drag->size < MINIMUM_SCALE )
+        drag->size = MINIMUM_SCALE;
+    if ( drag->size > VIEW_SCALE_LIMIT )
+        drag->size = VIEW_SCALE_LIMIT;
 
-    
-    if ( new_size < MINIMUM_SCALE )
-        new_size = MINIMUM_SCALE;
-    if ( new_size > VIEW_SCALE_LIMIT )
-        new_size = VIEW_SCALE_LIMIT;
-    
-    milton->view->scale = new_size;
+    milton->view->scale = static_cast<i64>(drag->size);
     milton_set_zoom_at_point(milton, drag->new_zoom_center);
 }
 
@@ -1339,6 +1368,9 @@ void
 transform_start(Milton* milton, v2i pointer)
 {
     if (milton->current_mode != MiltonMode::TRANSFORM) {
+        milton->transform->fsm = TransformModeFSM::START;
+        milton->transform->start_point = platform_cursor_get_position(milton->platform);
+        milton->transform->last_cursor_point = milton->transform->start_point;
         milton_enter_mode(milton, MiltonMode::TRANSFORM);
         milton_set_zoom_at_screen_center(milton);
     }
@@ -1348,6 +1380,9 @@ void
 transform_stop(Milton* milton)
 {
     if (milton->current_mode == MiltonMode::TRANSFORM) {
+        if (drag_should_hold_cursor(milton)) {
+            platform_cursor_set_position(milton->platform, milton->transform->start_point);
+        }
         milton_leave_mode(milton);
     }
 }
@@ -1357,8 +1392,29 @@ transform_tick(Milton* milton, MiltonInput const* input)
 {
     TransformMode* t = milton->transform;
 
-    if (input->input_count > 0) {
-        v2f point = v2l_to_v2f(input->points[ input->input_count - 1 ]);
+    b32 has_point = false;
+    v2f point = {};
+
+    v2i delta = drag_cursor_delta(milton, t->start_point, &t->last_cursor_point);
+
+    if (drag_should_hold_cursor(milton)) {
+        // The cursor doesn't move, so rotate with a point that starts there and moves in its place.
+        if (milton->platform->is_pointer_down) {
+            has_point = true;
+            point = v2i_to_v2f(t->start_point);
+            if (t->fsm == TransformModeFSM::ROTATING) {
+                v2i size = milton->view->screen_size;
+                point.x = clamp(t->last_point.x + delta.x, 0, size.w);
+                point.y = clamp(t->last_point.y + delta.y, 0, size.h);
+            }
+        }
+    }
+    else if (input->input_count > 0) {
+        has_point = true;
+        point = v2l_to_v2f(input->points[ input->input_count - 1 ]);
+    }
+
+    if (has_point) {
         if (t->fsm == TransformModeFSM::START) {
             t->fsm = TransformModeFSM::ROTATING;
             t->last_point = point;
@@ -1586,7 +1642,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             else if ( milton->current_mode == MiltonMode::PRIMITIVE_GRID ) {
                 milton_primitive_grid_input(milton, input, end_stroke);
             }
-            else if ( milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE )  {  // Input for eraser and pen
+            else if ( milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE &&
+                      milton->current_mode != MiltonMode::DRAG_ZOOM )  {  // Input for eraser and pen
                 Stroke* ws = &milton->working_stroke;
                 auto prev_num_points = ws->num_points;
                 milton_stroke_input(milton, input);

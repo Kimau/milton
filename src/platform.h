@@ -48,6 +48,7 @@ struct PlatformState
     i32 height;
 
     v2i pointer;
+    b32 pointer_is_pen_or_touch;  // The last pointer motion came from a pen or a finger, not a mouse.
 
     b32 is_space_down;
     b32 is_pointer_down;
