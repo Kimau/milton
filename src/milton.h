@@ -160,6 +160,9 @@ struct MiltonDragZoom
     v2i start_point;
     v2i last_point;
     v2i new_zoom_center;
+    i32 brush_idx;
+    i32 last_brush_size;
+    double brush_size;
 };
 
 enum class TransformModeFSM

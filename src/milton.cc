@@ -61,6 +61,9 @@ milton_get_brush_enum(Milton const* milton)
         case MiltonMode::DRAG_BRUSH_SIZE: {
             brush_enum = milton->drag_brush->brush_idx;
         } break;
+        case MiltonMode::DRAG_ZOOM: {
+            brush_enum = milton->drag_zoom->brush_idx;
+        } break;
         case MiltonMode::EXPORTING:
         case MiltonMode::EYEDROPPER:
         case MiltonMode::HISTORY:
@@ -1355,6 +1358,8 @@ drag_zoom_start(Milton* milton, v2i pointer)
         milton->drag_zoom->start_size = size;
         milton->drag_zoom->size = size;
         milton->drag_zoom->new_zoom_center = milton->platform->pointer;
+        milton->drag_zoom->brush_idx = milton_get_brush_enum(milton);
+        milton->drag_zoom->last_brush_size = 0;
         milton_enter_mode(milton, MiltonMode::DRAG_ZOOM);
     }
 }
@@ -1382,8 +1387,21 @@ drag_zoom_tick(Milton* milton, MiltonInput const* input)
     if ( drag->size > VIEW_SCALE_LIMIT )
         drag->size = VIEW_SCALE_LIMIT;
 
+    double old_scale = milton->view->scale;
     milton->view->scale = static_cast<i64>(drag->size);
     milton_set_zoom_at_point(milton, drag->new_zoom_center);
+
+    if ( milton->working_stroke.flags & StrokeFlag_RELATIVE_TO_CANVAS ) {
+        // Keep the fraction, so that zooming back restores the size.
+        i32* brush_size = pointer_to_brush_size(milton);
+        if ( *brush_size != drag->last_brush_size ) {
+            drag->brush_size = *brush_size;
+        }
+        drag->brush_size *= old_scale / milton->view->scale;
+        *brush_size = (i32)max(drag->brush_size + 0.5, 1.0);
+        drag->last_brush_size = *brush_size;
+    }
+    milton_update_brushes(milton);
 }
 
 
