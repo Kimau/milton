@@ -142,6 +142,19 @@ platform_titlebar_height(PlatformState* p)
     return 20; // TODO: implement on mac and linux
 }
 
+b32
+platform_load_font(const char* family, b32 bold, b32 italic, u8** out_data, i32* out_offset)
+{
+    // TODO: Implement this on macOS and Linux.
+    return false;
+}
+
+i32
+platform_list_fonts(char*** out_names)
+{
+    return 0;
+}
+
 int
 main(int argc, char** argv)
 {

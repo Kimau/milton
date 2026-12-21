@@ -34,6 +34,7 @@ Vector2<i64> VEC2L(Vector2<i32> o);
 // Types
 typedef Vector2<i32>     v2i;
 typedef Vector2<i64>     v2l;
+typedef Vector2<double>  v2d;
 typedef Vector2<float>   v2f;
 #define operator2_scalar(OP) \
 template<typename T> \

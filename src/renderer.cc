@@ -7,6 +7,7 @@
 #include "gl_helpers.h"
 #include "gui.h"
 #include "milton.h"
+#include "text.h"
 #include "vector.h"
 
 #define MAX_DEPTH_VALUE (1<<20)     // Strokes have MAX_DEPTH_VALUE different z values. 1/i for each i in [1, MAX_DEPTH_VALUE)
@@ -20,6 +21,8 @@
 #define RENDER_CHUNK_SIZE_LOG2 28
 #define RENDER_CHUNK_SIZE_LOG2_ZOOMED_OUT 34
 #define RENDER_CHUNK_ZOOMED_OUT_SCALE (1<<16)
+
+#define TEXT_NUM_SAMPLES 15  // Has to divide 255.
 
 
 enum ImmediateFlag
@@ -35,6 +38,7 @@ enum RenderElementFlags
     RenderElementFlags_PRESSURE_TO_OPACITY  = 1<<1,
     RenderElementFlags_DISTANCE_TO_OPACITY  = 1<<2,
     RenderElementFlags_ERASER               = 1<<3,
+    RenderElementFlags_TEXT                 = 1<<4,
 };
 
 struct RenderElement
@@ -59,6 +63,10 @@ struct RenderElement
         struct {  // For when element is layer.
             f32          layer_alpha;
             LayerEffect* effects;
+        };
+        struct {  // For when element is text.
+            v4f     text_color;
+            i64     text_first;
         };
     };
 
@@ -93,6 +101,8 @@ struct RenderBackend
     GLuint postproc_program;
     GLuint postproc_transparent_program;
     GLuint blur_program;
+    GLuint text_program;
+    GLuint text_fill_program;
 #if MILTON_DEBUG
     GLuint simple_program;
 #endif
@@ -112,6 +122,9 @@ struct RenderBackend
     GLuint vbo_exporter;
     GLuint exporter_indices;
     int exporter_indices_count;
+
+    GLuint vbo_text;
+    DArray<v2f> text_vertices;
 
     u32 imm_flags;  // ImmediateFlag
 
@@ -620,6 +633,21 @@ gpu_init(RenderBackend* r, CanvasView* view, ColorPicker* picker)
         gl::set_uniform_i(r->texture_fill_program, "u_canvas", 0);
     }
     {
+        GLuint objs[2] = {};
+        objs[0] = gl::compile_shader(g_text_v, GL_VERTEX_SHADER);
+        objs[1] = gl::compile_shader(g_text_f, GL_FRAGMENT_SHADER);
+        r->text_program = glCreateProgram();
+        gl::link_program(r->text_program, objs, array_count(objs));
+
+        objs[1] = gl::compile_shader(g_text_f, GL_FRAGMENT_SHADER, "", "#define TEXT_FROM_COVERAGE 1\n");
+        r->text_fill_program = glCreateProgram();
+        gl::link_program(r->text_fill_program, objs, array_count(objs));
+        gl::set_uniform_i(r->text_fill_program, "u_canvas", 0);
+
+        glGenBuffers(1, &r->vbo_text);
+        DEBUG_gl_mark_buffer(r->vbo_text);
+    }
+    {
         r->postproc_program = glCreateProgram();
         GLuint objs[2] = {};
         objs[0] = gl::compile_shader(g_simple_v, GL_VERTEX_SHADER);
@@ -859,6 +887,8 @@ set_screen_size(RenderBackend* r, float* fscreen)
         r->postproc_program,
         r->postproc_transparent_program,
         r->blur_program,
+        r->text_program,
+        r->text_fill_program,
     };
     for ( u64 pi = 0; pi < array_count(programs); ++pi ) {
         gl::set_uniform_vec2(programs[pi], "u_screen_size", 1, fscreen);
@@ -1246,6 +1276,29 @@ gpu_free_strokes(RenderBackend* r, CanvasState* canvas)
 }
 
 static void
+clip_text(RenderBackend* r, CanvasView* view, TextBlock* text)
+{
+    TextTransform transform = text_transform(text, view, r->scale);
+    TextBounds b = {};
+    RenderElement e = {};
+    e.flags = RenderElementFlags_TEXT;
+    e.text_color = to_premultiplied(text->style.color.rgb, text->style.color.a);
+    e.text_first = r->text_vertices.count;
+    e.count = text_mesh(text, &transform, r->width, r->height, &r->text_vertices, &b);
+    if ( e.count > 0 ) {
+        v2f corners[4] = {
+            { (f32)b.left, (f32)b.top }, { (f32)b.right, (f32)b.top },
+            { (f32)b.right, (f32)b.bottom }, { (f32)b.left, (f32)b.bottom },
+        };
+        const int quad[6] = { 0, 1, 2, 2, 3, 0 };
+        for ( int i = 0; i < 6; ++i ) {
+            push(&r->text_vertices, corners[quad[i]]);
+        }
+        push(&r->clip_array, e);
+    }
+}
+
+static void
 clip_strokes_and_update(Arena* arena,
                         RenderBackend* r,
                         CanvasView* view,
@@ -1261,6 +1314,7 @@ clip_strokes_and_update(Arena* arena,
     Rect screen_bounds = raster_to_canvas_bounding_rect(view, x, y, w, h, scale);
 
     reset(clip_array);
+    reset(&r->text_vertices);
 
     if (screen_bounds.left != screen_bounds.right &&
         screen_bounds.top != screen_bounds.bottom) {
@@ -1275,6 +1329,10 @@ clip_strokes_and_update(Arena* arena,
             if ( !(l->flags & LayerFlags_VISIBLE) ) {
                 // Skip invisible layers.
                 continue;
+            }
+
+            if ( l->text ) {
+                clip_text(r, view, l->text);
             }
 
             StrokeBucket* bucket = &l->strokes.root;
@@ -1427,6 +1485,57 @@ box_filter_pass(RenderBackend* r, int kernel_size, int direction)
 }
 
 static void
+render_text(RenderBackend* r, RenderElement* re, GLuint layer_texture)
+{
+    const GLenum texture_target = GL_TEXTURE_2D;
+    const i32 first = (i32)re->text_first;
+    const i32 count = (i32)re->count;
+
+    glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, r->stroke_info_texture, 0);
+    glClearColor(0,0,0,0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glBlendFunc(GL_ONE, GL_ONE);
+
+    v4f sample = { 1.0f/TEXT_NUM_SAMPLES, 1.0f/TEXT_NUM_SAMPLES, 1.0f/TEXT_NUM_SAMPLES, 1.0f/TEXT_NUM_SAMPLES };
+    gl::use_program(r->text_program);
+    gl::set_uniform_vec4(r->text_program, "u_color", 1, sample.d);
+    gl::vertex_attrib_v2f(r->text_program, "a_position", r->vbo_text);
+
+    for ( int i = 0; i < TEXT_NUM_SAMPLES; ++i ) {
+        f32 x = (i + 0.5f) / TEXT_NUM_SAMPLES - 0.5f;
+        f32 y = ((i*4) % TEXT_NUM_SAMPLES + 0.5f) / TEXT_NUM_SAMPLES - 0.5f;
+
+        glColorMask(false, false, false, false);
+        glStencilFunc(GL_ALWAYS, 0, 0xff);
+        glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP);
+        glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP);
+        gl::set_uniform_vec2(r->text_program, "u_offset", x, y);
+        glDrawArrays(GL_TRIANGLES, first, count);
+
+        glColorMask(true, true, true, true);
+        glStencilFunc(GL_NOTEQUAL, 0, 0xff);
+        glStencilOp(GL_ZERO, GL_ZERO, GL_ZERO);
+        gl::set_uniform_vec2(r->text_program, "u_offset", 0.0f, 0.0f);
+        glDrawArrays(GL_TRIANGLES, first + count, 6);
+    }
+
+    glDisable(GL_STENCIL_TEST);
+    glFramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_target, layer_texture, 0);
+    glBindTexture(texture_target, r->stroke_info_texture);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+    gl::use_program(r->text_fill_program);
+    gl::set_uniform_vec4(r->text_fill_program, "u_color", 1, re->text_color.d);
+    gl::set_uniform_vec2(r->text_fill_program, "u_offset", 0.0f, 0.0f);
+    gl::vertex_attrib_v2f(r->text_fill_program, "a_position", r->vbo_text);
+    glDrawArrays(GL_TRIANGLES, first + count, 6);
+
+    glEnable(GL_DEPTH_TEST);
+}
+
+static void
 gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                   i32 view_width, i32 view_height, float background_alpha=1.0f)
 {
@@ -1473,6 +1582,11 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
     glDepthFunc(GL_NOTEQUAL);
 
     DArray<RenderElement>* clip_array = &r->clip_array;
+
+    if ( r->text_vertices.count > 0 ) {
+        glBindBuffer(GL_ARRAY_BUFFER, r->vbo_text);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(r->text_vertices.count*sizeof(v2f)), r->text_vertices.data, GL_DYNAMIC_DRAW);
+    }
 
     PUSH_GRAPHICS_GROUP("render elements");
     for ( i64 i = 0; i < (i64)clip_array->count; i++ ) {
@@ -1552,6 +1666,9 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                 glClearColor(0,0,0,0);
                 glClear(GL_COLOR_BUFFER_BIT);
             }
+        }
+        else if ( re->flags & RenderElementFlags_TEXT ) {
+            render_text(r, re, layer_texture);
         }
         // If this render element is not a layer, then it is a stroke.
         else {
@@ -1936,6 +2053,7 @@ void
 gpu_release_data(RenderBackend* r)
 {
     release(&r->clip_array);
+    release(&r->text_vertices);
 }
 
 

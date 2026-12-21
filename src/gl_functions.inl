@@ -74,7 +74,11 @@
     X(void,     glCopyTexImage2D,         GLenum target, GLint level, GLenum internalformat, GLint x, GLint y, GLsizei width, GLsizei height, GLint border)\
     X(void,     glDeleteBuffers,          GLsizei n, GLuint* buffers)                       \
     X(void,     glDeleteVertexArrays,     GLsizei n, GLuint* arrays)                        \
+    X(void,     glColorMask,              GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha) \
     X(void,     glDepthFunc,              GLenum func) \
+    X(void,     glStencilFunc,            GLenum func, GLint ref, GLuint mask) \
+    X(void,     glStencilOp,              GLenum fail, GLenum zfail, GLenum zpass) \
+    X(void,     glStencilOpSeparate,      GLenum face, GLenum fail, GLenum zfail, GLenum zpass) \
     X(void,     glDisable,                GLenum cap) \
     X(void,     glDrawArrays, GLenum mode, GLint first, GLsizei count)\
     X(void,     glDrawElements,           GLenum mode, GLsizei count, GLenum type, const void *indices)\

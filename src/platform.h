@@ -215,6 +215,9 @@ enum DeleteErrorTolerance
 b32     platform_delete_file_at_config(PATH_CHAR* fname, int error_tolerance);
 void    platform_fname_at_config(PATH_CHAR* fname, size_t len);
 
+b32     platform_load_font(const char* family, b32 bold, b32 italic, u8** out_data, i32* out_offset);
+i32     platform_list_fonts(char*** out_names);
+
 // Does *not* verify link. Do not expose to user facing inputs.
 void    platform_open_link(char* link);
 

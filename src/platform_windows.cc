@@ -4,6 +4,7 @@
 
 #include "platform.h"
 
+#include "DArray.h"
 #include "memory.h"
 
 extern "C" {
@@ -863,6 +864,108 @@ platform_cursor_get_position(PlatformState* platform)
         point = win32_screen_to_client(platform->specific->hwnd, point);
     }
     return point;
+}
+
+static int CALLBACK
+font_exists_callback(const LOGFONTW* font, const TEXTMETRICW* metric, DWORD type, LPARAM param)
+{
+    *(b32*)param = true;
+    return 0;
+}
+
+b32
+platform_load_font(const char* family, b32 bold, b32 italic, u8** out_data, i32* out_offset)
+{
+    const DWORD collection_tag = 0x66637474;  // 'ttcf'
+
+    LOGFONTW desc = {};
+    desc.lfHeight = -64;
+    desc.lfWeight = bold ? FW_BOLD : FW_NORMAL;
+    desc.lfItalic = italic ? TRUE : FALSE;
+    desc.lfCharSet = DEFAULT_CHARSET;
+    desc.lfOutPrecision = OUT_TT_ONLY_PRECIS;
+    if ( MultiByteToWideChar(CP_UTF8, 0, family, -1, desc.lfFaceName, LF_FACESIZE) == 0 || desc.lfFaceName[0] == 0 ) {
+        return false;
+    }
+
+    b32 ok = false;
+    HDC dc = CreateCompatibleDC(NULL);
+    LOGFONTW query = {};
+    query.lfCharSet = DEFAULT_CHARSET;
+    memcpy(query.lfFaceName, desc.lfFaceName, sizeof(query.lfFaceName));
+    b32 exists = false;
+    EnumFontFamiliesExW(dc, &query, font_exists_callback, (LPARAM)&exists, 0);
+
+    HFONT font = exists ? CreateFontIndirectW(&desc) : NULL;
+    if ( font ) {
+        HGDIOBJ previous = SelectObject(dc, font);
+        DWORD font_size = GetFontData(dc, 0, 0, NULL, 0);
+        DWORD collection_size = GetFontData(dc, collection_tag, 0, NULL, 0);
+        b32 is_collection = collection_size != GDI_ERROR && font_size != GDI_ERROR && collection_size >= font_size;
+        DWORD size = is_collection ? collection_size : font_size;
+
+        if ( size != GDI_ERROR && size > 0 ) {
+            u8* data = (u8*)mlt_calloc(1, size, "Font");
+            if ( data ) {
+                ok = GetFontData(dc, is_collection ? collection_tag : 0, 0, data, size) == size;
+                if ( ok ) {
+                    *out_data = data;
+                    *out_offset = is_collection ? (i32)(collection_size - font_size) : 0;
+                }
+                else {
+                    mlt_free(data, "Font");
+                }
+            }
+        }
+        SelectObject(dc, previous);
+        DeleteObject(font);
+    }
+    DeleteDC(dc);
+    return ok;
+}
+
+static int CALLBACK
+list_fonts_callback(const LOGFONTW* font, const TEXTMETRICW* metric, DWORD type, LPARAM param)
+{
+    DArray<char*>* names = (DArray<char*>*)param;
+    DWORD flags = (type & TRUETYPE_FONTTYPE) ? ((NEWTEXTMETRICEXW*)metric)->ntmTm.ntmFlags : metric->tmPitchAndFamily & TMPF_VECTOR;
+    if ( ((type & TRUETYPE_FONTTYPE) || flags) && font->lfFaceName[0] != L'@' && font->lfCharSet != SYMBOL_CHARSET ) {
+        char name[LF_FACESIZE*4] = {};
+        WideCharToMultiByte(CP_UTF8, 0, font->lfFaceName, -1, name, sizeof(name), NULL, NULL);
+        for ( i64 i = 0; i < names->count; ++i ) {
+            if ( strcmp(names->data[i], name) == 0 ) {
+                return 1;
+            }
+        }
+        char* copy = (char*)mlt_calloc(strlen(name) + 1, 1, "Font");
+        strcpy(copy, name);
+        push(names, copy);
+    }
+    return 1;
+}
+
+static int
+compare_font_names(const void* a, const void* b)
+{
+    return _stricmp(*(char**)a, *(char**)b);
+}
+
+i32
+platform_list_fonts(char*** out_names)
+{
+    static DArray<char*> names;
+    if ( names.count == 0 ) {
+        HDC dc = CreateCompatibleDC(NULL);
+        LOGFONTW query = {};
+        query.lfCharSet = DEFAULT_CHARSET;
+        EnumFontFamiliesExW(dc, &query, list_fonts_callback, (LPARAM)&names, 0);
+        DeleteDC(dc);
+        if ( names.count > 0 ) {
+            qsort(names.data, (size_t)names.count, sizeof(char*), compare_font_names);
+        }
+    }
+    *out_names = names.data;
+    return (i32)names.count;
 }
 
 i32

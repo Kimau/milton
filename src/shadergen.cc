@@ -213,6 +213,8 @@ main(int argc, char** argv)
         output_shader(outfd, "src/stroke_debug.f.glsl", "src/common.glsl");
         output_shader(outfd, "src/exporter_rect.f.glsl");
         output_shader(outfd, "src/texture_fill.f.glsl");
+        output_shader(outfd, "src/text.v.glsl");
+        output_shader(outfd, "src/text.f.glsl");
         output_shader(outfd, "src/quad.v.glsl");
         output_shader(outfd, "src/quad.f.glsl");
         output_shader(outfd, "src/postproc.f.glsl", "third_party/Fxaa3_11.f.glsl");

@@ -9,6 +9,8 @@
 
 #define MAX_LAYER_NAME_LEN          64
 
+struct TextBlock;
+
 struct LayerEffect
 {
     i32 type;  // LayerEffectType enum
@@ -44,6 +46,8 @@ struct Layer
     float alpha;
 
     LayerEffect* effects;
+
+    TextBlock* text;  // NULL unless this is a text layer.
 
     Layer* prev;
     Layer* next;

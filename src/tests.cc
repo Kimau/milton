@@ -828,6 +828,195 @@ init_drawing_tests()
     return milton;
 }
 
+static TextBlock
+test_text_block(Milton* milton, const char* str, const char* font, f64 size, f64 width, f64 x, f64 y)
+{
+    TextBlock b = {};
+    b.position = TEST_POINT(x, y);
+    b.width = width*1024;
+    b.style = text_default_style();
+    snprintf(b.style.font, TEXT_MAX_FONT_NAME, "%s", font);
+    b.style.size = size*1024;
+    b.chars = arena_alloc_array(&milton->canvas->arena, strlen(str) + 1, u32);
+    while ( *str ) {
+        b.chars[b.num_chars++] = utf8_decode(&str);
+    }
+    return b;
+}
+
+static void
+test_add_text(Milton* milton, Layer* layer, TextBlock block)
+{
+    layer->text = text_copy(&milton->canvas->arena, &block);
+}
+
+static void
+test_layout_invariants(TextBlock* b, TextLayout* layout)
+{
+    i32 next = 0;
+    for ( i64 li = 0; li < layout->lines.count; ++li ) {
+        TextLine* line = &layout->lines.data[li];
+        EXPECT_TRUE( line->first == next );
+        EXPECT_TRUE( line->end <= line->next && line->first <= line->end );
+        EXPECT_TRUE( line->width <= b->width*1.0001 || line->end - line->first == 1 );
+        next = line->next;
+        for ( i32 i = line->first; i < line->next; ++i ) {
+            EXPECT_TRUE( text_line_for_char(layout, i) == li );
+            EXPECT_TRUE( text_char_at_x(layout, (i32)li, text_caret_x(layout, i)) == i
+                         || (i + 1 < line->next && text_caret_x(layout, i+1) == text_caret_x(layout, i)) );
+        }
+    }
+    EXPECT_TRUE( next == b->num_chars );
+}
+
+static b32
+test_line_is(TextBlock* b, TextLayout* layout, int line_i, const char* expected)
+{
+    TextLine* line = &layout->lines.data[line_i];
+    char* str = text_to_utf8(b->chars + line->first, line->end - line->first);
+    b32 ok = strcmp(str, expected) == 0;
+    if ( !ok ) {
+        fprintf(stderr, "Line %d is '%s', expected '%s'\n", line_i, str, expected);
+    }
+    mlt_free(str, "Text");
+    return ok;
+}
+
+void
+test_text_layout(Milton* milton)
+{
+    test_new_canvas(milton);
+    TextLayout layout = {};
+
+    TextBlock b = test_text_block(milton, "one two three  four\n\nfive\n", "Carlito", 20, 80, 0, 0);
+    text_layout(&b, &layout);
+    test_layout_invariants(&b, &layout);
+    EXPECT_TRUE( layout.lines.count == 6 );
+    EXPECT_TRUE( test_line_is(&b, &layout, 0, "one two") );
+    EXPECT_TRUE( test_line_is(&b, &layout, 1, "three") );
+    EXPECT_TRUE( test_line_is(&b, &layout, 2, "four") );
+    EXPECT_TRUE( test_line_is(&b, &layout, 3, "") );
+    EXPECT_TRUE( layout.lines.data[5].first == b.num_chars );
+
+    b = test_text_block(milton, "Supercalifragilistic", "Carlito", 20, 50, 0, 0);
+    text_layout(&b, &layout);
+    test_layout_invariants(&b, &layout);
+    EXPECT_TRUE( layout.lines.count > 2 );
+
+    b = test_text_block(milton, "", "Carlito", 20, 50, 0, 0);
+    text_layout(&b, &layout);
+    EXPECT_TRUE( layout.lines.count == 1 && layout.height > 0 );
+    EXPECT_TRUE( text_caret_x(&layout, 0) == 0 );
+
+    b = test_text_block(milton, "W", "Carlito", 20, 1, 0, 0);
+    text_layout(&b, &layout);
+    EXPECT_TRUE( layout.lines.count == 1 );
+
+    b = test_text_block(milton, "exact fit here", "Carlito", 20, 1000, 0, 0);
+    text_layout(&b, &layout);
+    b.width = layout.lines.data[0].width;
+    for ( int i = 0; i < 200; ++i ) {
+        f64 s = 1 + i*0.0173;
+        TextBlock scaled = b;
+        scaled.width *= s;
+        scaled.style.size *= s;
+        text_layout(&scaled, &layout);
+        EXPECT_TRUE( layout.lines.count == 1 );
+    }
+
+    b = test_text_block(milton, "aa bb", "Carlito", 20, 200, 0, 0);
+    b.style.align = TextAlign_RIGHT;
+    text_layout(&b, &layout);
+    EXPECT_TRUE( fabs(text_caret_x(&layout, 5) - b.width) < 1 );
+    b.style.align = TextAlign_CENTER;
+    text_layout(&b, &layout);
+    EXPECT_TRUE( fabs(text_caret_x(&layout, 5) + text_caret_x(&layout, 0) - b.width) < 1 );
+
+    b = test_text_block(milton, "AVATAR", "Carlito", 1000, 9000, 0, 0);
+    text_layout(&b, &layout);
+    EXPECT_TRUE( fabs(text_caret_x(&layout, 6)/1024 - 3086.9) < 1 );
+
+    text_layout_free(&layout);
+
+    const char* bad = "a\xff\xe2\x82";
+    EXPECT_TRUE( utf8_decode(&bad) == 'a' && utf8_decode(&bad) == 0xFFFD && utf8_decode(&bad) == 0xFFFD && *bad == 0 );
+}
+
+void
+test_fonts()
+{
+    TextFont* bundled = text_get_font("Carlito", 0);
+    TextFont* missing = text_get_font("No such font", TextFlags_BOLD);
+    EXPECT_TRUE( !bundled->is_missing );
+    EXPECT_TRUE( missing->is_missing && missing->ascent == bundled->ascent );
+    EXPECT_TRUE( text_get_font("No such font", TextFlags_BOLD) == missing );
+
+    char** names = NULL;
+    i32 num_names = platform_list_fonts(&names);
+    for ( i32 i = 0; i < num_names; i += max(num_names/10, 1) ) {
+        EXPECT_TRUE( !text_get_font(names[i], 0)->is_missing );
+    }
+}
+
+void
+test_text_drawing(Milton* milton)
+{
+    TestImage image = {};
+    int cx = TEST_WIDTH/2;
+    int cy = TEST_HEIGHT/2;
+
+    Layer* layer = test_new_canvas(milton);
+    TextBlock b = test_text_block(milton, "I", "Carlito", 400, 380, 0, 0);
+    TextLayout layout = {};
+    text_layout(&b, &layout);
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    stbtt_GetGlyphBox(&layout.font->info, stbtt_FindGlyphIndex(&layout.font->info, 'I'), &x0, &y0, &x1, &y1);
+    f64 unit = layout.font->unit * b.style.size;
+    b.position = v2l{ (i64)(-(x0 + x1)/2*unit), (i64)((y0 + y1)/2*unit - layout.lines.data[0].baseline) };
+    text_layout_free(&layout);
+    f64 stem = (x1 - x0)*unit/1024;
+
+    b.style.color = v4f{ 1, 0, 0, 1 };
+    test_add_text(milton, layer, b);
+    EXPECT_TRUE( test_render_all(milton, &image, 1) );
+    EXPECT_TRUE( is_color(test_pixel(&image, cx, cy), 255, 0, 0, 255) );
+    EXPECT_TRUE( is_color(test_pixel(&image, cx + (int)(stem/2) - 2, cy), 255, 0, 0, 255) );
+    EXPECT_TRUE( is_color(test_pixel(&image, cx + (int)(stem/2) + 3, cy), 255, 255, 255, 255) );
+
+    EXPECT_TRUE( test_render(milton, &image, 3, cx - 50, cy - 50, 100, 100, 0) );
+    EXPECT_TRUE( is_color(test_pixel(&image, 150, 150), 255, 0, 0, 255) );
+    EXPECT_TRUE( test_pixel(&image, 150 + (int)(1.5*stem) + 4, 150).w == 0 );
+
+    b.style.color.a = 0.5f;
+    test_add_text(milton, layer, b);
+    EXPECT_TRUE( test_render_all(milton, &image, 0) );
+    EXPECT_TRUE( is_color(test_pixel(&image, cx, cy), 255, 0, 0, 127) );
+
+    b.style.color.a = 1;
+    test_add_text(milton, layer, b);
+    test_set_view(milton, MINIMUM_SCALE, 0.3f);
+    EXPECT_TRUE( test_render_all(milton, &image, 1) );
+    EXPECT_TRUE( is_color(test_pixel(&image, 5, 5), 255, 0, 0, 255) );
+    test_set_view(milton, VIEW_SCALE_LIMIT, 0);
+    EXPECT_TRUE( test_render_all(milton, &image, 1) );
+
+    test_set_view(milton, 1024, 0);
+    milton_new_layer(milton);
+    test_add_line(milton, layer->next, -20, 0, 20, 0, 10, k_green);
+    EXPECT_TRUE( test_render_all(milton, &image, 1) );
+    EXPECT_TRUE( is_color(test_pixel(&image, cx, cy), 0, 255, 0, 255) );
+    EXPECT_TRUE( is_color(test_pixel(&image, cx, cy + 40), 255, 0, 0, 255) );
+    test_add_blur(milton, layer, 10);
+    EXPECT_TRUE( test_render_all(milton, &image, 1) );
+    v4i edge = test_pixel(&image, cx + (int)(stem/2) + 3, cy + 60);
+    EXPECT_TRUE( edge.y > 60 && edge.y < 240 );
+    layer->flags &= ~LayerFlags_VISIBLE;
+    EXPECT_TRUE( test_render_all(milton, &image, 1) );
+    EXPECT_TRUE( is_color(test_pixel(&image, cx, cy + 40), 255, 255, 255, 255) );
+
+    mlt_free(image.pixels, "Bitmap");
+}
+
 extern "C" int
 main()
 {
@@ -846,6 +1035,9 @@ main()
         RUN_TEST( test_depth_wrap(milton) );
         RUN_TEST( test_blur(milton) );
         RUN_TEST( test_drawing(milton) );
+        RUN_TEST( test_text_layout(milton) );
+        RUN_TEST( test_fonts() );
+        RUN_TEST( test_text_drawing(milton) );
         RUN_TEST( test_svg_export(milton) );
         RUN_TEST( test_svg_scenes(milton) );
         RUN_TEST( test_async_save(milton) );
