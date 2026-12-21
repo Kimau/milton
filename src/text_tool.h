@@ -83,6 +83,10 @@ b32     text_tool_event(Milton* milton, SDL_Event* event);
 void    text_tool_input(Milton* milton, MiltonInput const* input, b32 end_stroke);
 void    text_tool_tick(Milton* milton);
 
+// The size is in pixels.
+TextStyle text_tool_get_style(Milton* milton);
+void    text_tool_set_style(Milton* milton, TextStyle* style);
+
 void    text_tool_begin_change(Milton* milton, Layer* layer);
 void    text_tool_finish(Milton* milton);
 

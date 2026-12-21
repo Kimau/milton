@@ -108,6 +108,16 @@ enum Texts
     TXT_svg_include_background,
     TXT_export,
     TXT_text,
+    TXT_font,
+    TXT_font_missing_PERCENTS,
+    TXT_font_size,
+    TXT_bold,
+    TXT_italic,
+    TXT_align_left,
+    TXT_align_center,
+    TXT_align_right,
+    TXT_line_spacing,
+    TXT_use_current_color,
     TXT_MSG_text_layer_cant_be_painted,
 
     // Actions

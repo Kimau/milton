@@ -10,6 +10,7 @@
 #include "milton.h"
 #include "persist.h"
 #include "platform.h"
+#include "text_tool.h"
 
 
 #define NUM_BUTTONS 5
@@ -425,6 +426,107 @@ gui_brush_window(MiltonInput* input, PlatformState* platform, Milton* milton, Pl
     return height;
 }
 
+static b32
+gui_font_combo(TextStyle* style)
+{
+    static ImGuiTextFilter filter;
+    b32 has_changed = false;
+    if ( ImGui::BeginCombo(loc(TXT_font), style->font, ImGuiComboFlags_HeightLarge) ) {
+        if ( ImGui::IsWindowAppearing() ) {
+            filter.Clear();
+            ImGui::SetKeyboardFocusHere();
+        }
+        filter.Draw("##font_filter", -1);
+
+        char** names = NULL;
+        i32 num_names = platform_list_fonts(&names);
+        for ( i32 i = -1; i < num_names; ++i ) {
+            const char* name = i < 0 ? TEXT_BUNDLED_FONT : names[i];
+            if ( (i >= 0 && strcmp(name, TEXT_BUNDLED_FONT) == 0) || !filter.PassFilter(name) ) {
+                continue;
+            }
+            b32 is_selected = strcmp(name, style->font) == 0;
+            if ( ImGui::Selectable(name, is_selected) ) {
+                snprintf(style->font, sizeof(style->font), "%s", name);
+                has_changed = true;
+            }
+            if ( is_selected && ImGui::IsWindowAppearing() ) {
+                ImGui::SetScrollHereY();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    return has_changed;
+}
+
+void
+gui_text_window(MiltonInput* input, Milton* milton, PlatformSettings* prefs, b32 reset_gui)
+{
+    TextTool* tool = milton->text_tool;
+    tool->panel_is_active = false;
+    if ( milton->current_mode != MiltonMode::TEXT ) {
+        return;
+    }
+
+    const f32 ui_scale = milton->gui->scale;
+    const Rect pbounds = get_bounds_for_picker_and_colors(&milton->gui->picker);
+    ImVec2 pos = ImVec2(10*ui_scale, 10*ui_scale + (f32)pbounds.bottom);
+    if ( !reset_gui && prefs->brush_window_width != 0 && prefs->brush_window_height ) {
+        pos = ImVec2((f32)prefs->brush_window_left, (f32)prefs->brush_window_top);
+    }
+    auto cond = reset_gui ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+    ImGui::SetNextWindowPos(pos, cond);
+    ImGui::SetNextWindowSize(ImVec2(300*ui_scale, 230*ui_scale), cond);
+
+    if ( ImGui::Begin(loc(TXT_text), NULL, ImGuiWindowFlags_NoCollapse) ) {
+        TextStyle style = text_tool_get_style(milton);
+
+        bool has_changed = gui_font_combo(&style) != 0;
+        if ( text_get_font(style.font, style.flags)->is_missing ) {
+            ImGui::TextWrapped(loc(TXT_font_missing_PERCENTS), style.font);
+        }
+
+        f32 size = (f32)style.size;
+        if ( ImGui::DragFloat(loc(TXT_font_size), &size, max(size*0.01f, 0.1f), 2, 4000, "%.1f px") ) {
+            style.size = max(size, 2.0f);
+            has_changed = true;
+        }
+
+        has_changed |= ImGui::CheckboxFlags(loc(TXT_bold), (u32*)&style.flags, TextFlags_BOLD);
+        ImGui::SameLine();
+        has_changed |= ImGui::CheckboxFlags(loc(TXT_italic), (u32*)&style.flags, TextFlags_ITALIC);
+
+        has_changed |= ImGui::RadioButton(loc(TXT_align_left), &style.align, TextAlign_LEFT);
+        ImGui::SameLine();
+        has_changed |= ImGui::RadioButton(loc(TXT_align_center), &style.align, TextAlign_CENTER);
+        ImGui::SameLine();
+        has_changed |= ImGui::RadioButton(loc(TXT_align_right), &style.align, TextAlign_RIGHT);
+
+        has_changed |= ImGui::SliderFloat(loc(TXT_line_spacing), &style.line_spacing, 0.5f, 3, "%.2f");
+        style.line_spacing = max(style.line_spacing, 0.1f);
+
+        f32 opacity = style.color.a*100;
+        if ( ImGui::SliderFloat(loc(TXT_opacity), &opacity, 1, 100, "%.0f%%") ) {
+            style.color.a = min(max(opacity/100, 0.01f), 1.0f);
+            has_changed = true;
+        }
+
+        if ( text_tool_selected_layer(milton) && ImGui::Button(loc(TXT_use_current_color)) ) {
+            style.color.rgb = gui_get_picker_rgb(milton->gui);
+            has_changed = true;
+        }
+        if ( ImGui::Button(loc(TXT_switch_to_brush)) ) {
+            input->mode_to_set = MiltonMode::PEN;
+        }
+
+        if ( has_changed ) {
+            text_tool_set_style(milton, &style);
+        }
+        tool->panel_is_active = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && ImGui::IsAnyItemActive();
+    }
+    ImGui::End();
+}
+
 void
 gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_settings, b32* reset_gui)
 {
@@ -783,6 +885,8 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
 
     if ( gui->visible && should_show_windows ) {
         i32 brush_window_height = gui_brush_window(input, platform, milton, prefs, reset_gui);
+
+        gui_text_window(input, milton, prefs, reset_gui);
 
         gui_layer_window(input, platform, milton, brush_window_height, prefs, reset_gui);
 

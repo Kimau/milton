@@ -124,6 +124,16 @@ init_localization()
         EN(TXT_svg_order_islands, "Group separate strokes (smaller file)");
         EN(TXT_svg_include_background, "Include the background color");
         EN(TXT_text, "Text");
+        EN(TXT_font, "Font");
+        EN(TXT_font_missing_PERCENTS, "%s is not installed. Showing Carlito.");
+        EN(TXT_font_size, "Size");
+        EN(TXT_bold, "Bold");
+        EN(TXT_italic, "Italic");
+        EN(TXT_align_left, "Left");
+        EN(TXT_align_center, "Center");
+        EN(TXT_align_right, "Right");
+        EN(TXT_line_spacing, "Line spacing");
+        EN(TXT_use_current_color, "Use current color");
         EN(TXT_MSG_text_layer_cant_be_painted, "This is a text layer. Pick another layer to paint, or press T to edit the text.");
         EN(TXT_export, "Export");
 

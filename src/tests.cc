@@ -1132,6 +1132,32 @@ test_text_tool(Milton* milton)
     EXPECT_TRUE( abs(corner_after.x - corner.x - 37) <= 1 && abs(corner_after.y - corner.y + 21) <= 1 );
     EXPECT_TRUE( text->text->width == start.width && text->text->style.size == start.style.size );
 
+    TextStyle style = text_tool_get_style(milton);
+    f64 old_size = text->text->style.size;
+    EXPECT_TRUE( fabs(style.size*milton->view->scale/old_size - 1) < 1e-9 );
+    style.flags = TextFlags_BOLD;
+    tool->panel_is_active = true;
+    text_tool_set_style(milton, &style);
+    test_frame(milton, 0);
+    EXPECT_TRUE( tool->layer == text && text->text->style.size == old_size );
+    style.size *= 2;
+    text_tool_set_style(milton, &style);
+    tool->panel_is_active = false;
+    test_frame(milton, 0);
+    EXPECT_TRUE( tool->layer == NULL && text->text->style.flags == TextFlags_BOLD );
+    EXPECT_TRUE( fabs(text->text->style.size/old_size - 2) < 1e-9 );
+    EXPECT_TRUE( tool->style.flags == TextFlags_BOLD );
+
+    v3f old_hsv = milton->gui->picker.data.hsv;
+    milton->gui->picker.data.hsv = v3f{ 0.33f, 1, 1 };
+    test_frame(milton, 0);
+    v3f rgb = gui_get_picker_rgb(milton->gui);
+    EXPECT_TRUE( text->text->style.color.rgb == rgb );
+    milton->gui->picker.data.hsv = old_hsv;
+    milton_set_working_layer(milton, layer);
+    test_frame(milton, 0);
+    EXPECT_TRUE( text->text->style.color.rgb == rgb );
+
     milton_set_working_layer(milton, layer);
     test_drag(milton, 50, 500, 250, 540);
     test_type(milton, "upright");

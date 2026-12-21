@@ -98,6 +98,33 @@ text_tool_begin_change(Milton* milton, Layer* layer)
     }
 }
 
+TextStyle
+text_tool_get_style(Milton* milton)
+{
+    Layer* selected = text_tool_selected_layer(milton);
+    TextStyle style = milton->text_tool->style;
+    if ( selected ) {
+        style = selected->text->style;
+        style.size /= milton->view->scale;
+    }
+    return style;
+}
+
+void
+text_tool_set_style(Milton* milton, TextStyle* style)
+{
+    TextTool* tool = milton->text_tool;
+    TextStyle old = text_tool_get_style(milton);
+    if ( Layer* selected = text_tool_selected_layer(milton) ) {
+        text_tool_begin_change(milton, selected);
+        f64 size = tool->block.style.size;
+        tool->block.style = *style;
+        tool->block.style.size = style->size == old.size ? size : style->size*milton->view->scale;
+        tool->has_changed = true;
+    }
+    tool->style = *style;
+}
+
 static void
 commit_change(Milton* milton)
 {
