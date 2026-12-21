@@ -1197,6 +1197,94 @@ test_text_tool(Milton* milton)
 }
 
 void
+test_text_undo(Milton* milton)
+{
+    CanvasState* canvas = NULL;
+    Layer* layer = test_new_canvas(milton);
+    canvas = milton->canvas;
+    auto undo = [&]() { test_frame(milton, MiltonInputFlags_UNDO); };
+    auto redo = [&]() { test_frame(milton, MiltonInputFlags_REDO); };
+
+    test_drag(milton, 300, 300, 400, 320);
+    test_enter_text_mode(milton);
+    test_drag(milton, 420, 120, 620, 180);
+    Layer* text = layer->next;
+    test_type(milton, "first");
+    undo();
+    EXPECT_TRUE( text->text->num_chars == 0 );
+    redo();
+    EXPECT_TRUE( test_text_is(text->text, "first") );
+    test_key(milton, SDLK_ESCAPE);
+    EXPECT_TRUE( canvas->history.count == 2 );
+
+    milton_set_working_layer(milton, text);
+    v2i right = test_text_point(milton, text->text, 1, 0.5);
+    test_drag(milton, right.x, right.y, right.x + 100, right.y);
+    EXPECT_TRUE( text->text->width == 300*1024 );
+    v2i p = test_text_point(milton, text->text, 0.9, 0.5);
+    test_click(milton, p.x, p.y);
+    test_type(milton, " second");
+    test_key(milton, SDLK_ESCAPE);
+    EXPECT_TRUE( canvas->history.count == 4 );
+
+    undo();
+    EXPECT_TRUE( test_text_is(text->text, "first") && text->text->width == 300*1024 );
+    undo();
+    EXPECT_TRUE( text->text->width == 200*1024 );
+    undo();
+    EXPECT_TRUE( layer->next == NULL && canvas->working_layer == layer );
+    undo();
+    EXPECT_TRUE( layer->strokes.count == 0 && canvas->history.count == 0 );
+    undo();
+    for ( int i = 0; i < 4; ++i ) {
+        redo();
+    }
+    EXPECT_TRUE( layer->strokes.count == 1 && layer->next == text && text->prev == layer );
+    EXPECT_TRUE( test_text_is(text->text, "first second") && text->text->width == 300*1024 );
+
+    milton_new_layer(milton);
+    Layer* top = canvas->working_layer;
+    p = test_text_point(milton, text->text, 0.1, 0.5);
+    test_click(milton, p.x, p.y);
+    test_key(milton, SDLK_a, KMOD_LCTRL);
+    test_key(milton, SDLK_DELETE);
+    test_key(milton, SDLK_ESCAPE);
+    EXPECT_TRUE( layer->next == top && top->prev == layer && canvas->working_layer == top );
+    undo();
+    EXPECT_TRUE( layer->next == text && text->next == top && top->prev == text );
+    EXPECT_TRUE( test_text_is(text->text, "first second") );
+
+    PATH_CHAR* previous_path = milton->persist->mlt_file_path;
+    milton->persist->mlt_file_path = TO_PATH_STR("TEST_text_undo.mlt");
+    milton_save(milton);
+    milton->persist->mlt_file_path = previous_path;
+    EXPECT_TRUE( canvas->history.count == 4 );
+
+    milton_set_working_layer(milton, text);
+    milton_delete_working_layer(milton);
+    undo();
+    EXPECT_TRUE( canvas->history.count == 0 && layer->strokes.count == 0 && canvas->text_undo.count == 0 );
+
+    layer = test_new_canvas(milton);
+    EXPECT_TRUE( milton->current_mode == MiltonMode::TEXT );
+    test_drag(milton, 420, 120, 620, 180);
+    test_type(milton, "x");
+    test_key(milton, SDLK_ESCAPE);
+    text = layer->next;
+    milton_set_working_layer(milton, text);
+    right = test_text_point(milton, text->text, 1, 0.5);
+    test_frame(milton, 0, 1, right.x, right.y);
+    test_frame(milton, 0, 1, right.x + 60, right.y);
+    EXPECT_TRUE( text->text->width == 260*1024 );
+    undo();
+    EXPECT_TRUE( text->text->width == 200*1024 );
+    test_frame(milton, MiltonInputFlags_END_STROKE|MiltonInputFlags_CLICKUP, 1, right.x + 80, right.y);
+    EXPECT_TRUE( text->text->width == 200*1024 && milton->text_tool->drag == TextDrag_NONE );
+    EXPECT_TRUE( layer::number_of_layers(layer) == 2 );
+    milton_enter_mode(milton, MiltonMode::PEN);
+}
+
+void
 test_settings_conversion()
 {
     MiltonSettings current = {};
@@ -1395,6 +1483,7 @@ main()
         RUN_TEST( test_text_drawing(milton) );
         RUN_TEST( test_text_save_load(milton) );
         RUN_TEST( test_text_tool(milton) );
+        RUN_TEST( test_text_undo(milton) );
         RUN_TEST( test_svg_export(milton) );
         RUN_TEST( test_svg_scenes(milton) );
         RUN_TEST( test_async_save(milton) );

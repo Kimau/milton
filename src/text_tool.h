@@ -10,6 +10,7 @@
 struct Layer;
 struct Milton;
 struct MiltonInput;
+struct TextChange;
 
 enum TextDrag
 {
@@ -89,6 +90,10 @@ void    text_tool_set_style(Milton* milton, TextStyle* style);
 
 void    text_tool_begin_change(Milton* milton, Layer* layer);
 void    text_tool_finish(Milton* milton);
+void    text_tool_finish_dragging(Milton* milton);
+
+// Returns false if the layer was deleted since.
+b32     text_tool_restore(Milton* milton, DArray<TextChange>* from, DArray<TextChange>* to);
 
 void    text_tool_undo_typing(Milton* milton);
 void    text_tool_redo_typing(Milton* milton);

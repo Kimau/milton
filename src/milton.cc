@@ -231,21 +231,12 @@ mode_is_for_primitives(MiltonMode mode)
         mode == MiltonMode::PRIMITIVE_GRID;
 }
 
-static void
-clear_stroke_redo(Milton* milton)
+void
+milton_clear_redo(Milton* milton)
 {
-    while ( milton->canvas->stroke_graveyard.count > 0 ) {
-        Stroke s = pop(&milton->canvas->stroke_graveyard);
-    }
-    for ( i64 i = 0; i < milton->canvas->redo_stack.count; ++i ) {
-        HistoryElement h = milton->canvas->redo_stack.data[i];
-        if ( h.type == HistoryElement_STROKE_ADD ) {
-            for ( i64 j = i; j < milton->canvas->redo_stack.count-1; ++j ) {
-                milton->canvas->redo_stack.data[j] = milton->canvas->redo_stack.data[j+1];
-            }
-            pop(&milton->canvas->redo_stack);
-        }
-    }
+    reset(&milton->canvas->stroke_graveyard);
+    reset(&milton->canvas->redo_stack);
+    reset(&milton->canvas->text_redo);
 }
 
 static void
@@ -910,6 +901,8 @@ milton_reset_canvas(Milton* milton)
     release(&canvas->history);
     release(&canvas->redo_stack);
     release(&canvas->stroke_graveyard);
+    release(&canvas->text_undo);
+    release(&canvas->text_redo);
 
     size_t size = canvas->arena.min_block_size;
     arena_free(&canvas->arena);  // Note: This destroys the canvas
@@ -1201,6 +1194,24 @@ milton_unlink_layer(Milton* milton, Layer* layer)
     if ( layer == milton->canvas->working_layer ) {
         milton_set_working_layer(milton, layer->next ? layer->next : layer->prev);
     }
+}
+
+void
+milton_link_layer(Milton* milton, Layer* layer, i32 below_id)
+{
+    Layer* root = milton->canvas->root_layer;
+    Layer* below = NULL;
+    if ( below_id >= 0 ) {
+        below = layer::get_by_id(root, below_id);
+        if ( !below ) {
+            below = layer::get_topmost(root);
+        }
+    }
+    layer->prev = below;
+    layer->next = below ? below->next : root;
+    if ( layer->next ) { layer->next->prev = layer; }
+    if ( below ) { below->next = layer; }
+    else { milton->canvas->root_layer = layer; }
 }
 
 void
@@ -1769,6 +1780,9 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     }
 
     { // Undo / Redo
+        if ( input->flags & (MiltonInputFlags_UNDO|MiltonInputFlags_REDO) ) {
+            text_tool_finish_dragging(milton);
+        }
         if ( text_tool_is_typing(milton) ) {
             if ( input->flags & MiltonInputFlags_UNDO ) {
                 text_tool_undo_typing(milton);
@@ -1781,6 +1795,13 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             // Grab undo elements. They might be from deleted layers, so discard dead results.
             while ( milton->canvas->history.count > 0 ) {
                 HistoryElement h = pop(&milton->canvas->history);
+                if ( h.type == HistoryElement_TEXT ) {
+                    if ( text_tool_restore(milton, &milton->canvas->text_undo, &milton->canvas->text_redo) ) {
+                        push(&milton->canvas->redo_stack, h);
+                        break;
+                    }
+                    continue;
+                }
                 Layer* l = layer::get_by_id(milton->canvas->root_layer, h.layer_id);
                 // found a thing to undo.
                 if ( l ) {
@@ -1816,6 +1837,11 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                         stroke = pop(&milton->canvas->stroke_graveyard);  // Keep popping in case the graveyard has info from deleted layers
                     }
 
+                } break;
+                case HistoryElement_TEXT: {
+                    if ( text_tool_restore(milton, &milton->canvas->text_redo, &milton->canvas->text_undo) ) {
+                        push(&milton->canvas->history, h);
+                    }
                 } break;
                 /* case HistoryElement_LAYER_DELETE: { */
                 /* } break; */
@@ -2025,7 +2051,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
                 reset_working_stroke(milton);
 
-                clear_stroke_redo(milton);
+                milton_clear_redo(milton);
 
                 // Make sure we show blurred layers when finishing a stroke.
                 milton->render_settings.do_full_redraw = true;

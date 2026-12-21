@@ -125,24 +125,82 @@ text_tool_set_style(Milton* milton, TextStyle* style)
     tool->style = *style;
 }
 
+static b32
+layer_exists(Milton* milton, Layer* layer)
+{
+    return layer::get_by_id(milton->canvas->root_layer, layer->id) == layer;
+}
+
+static void
+remove_text(Milton* milton, Layer* layer)
+{
+    layer->text = NULL;
+    if ( layer->next || layer->prev ) {
+        milton_unlink_layer(milton, layer);
+    }
+}
+
+b32
+text_tool_restore(Milton* milton, DArray<TextChange>* from, DArray<TextChange>* to)
+{
+    mlt_assert( from->count > 0 );
+    TextChange change = pop(from);
+    Layer* layer = change.layer;
+    b32 exists = layer_exists(milton, layer);
+    if ( exists != change.exists_now ) {
+        return false;
+    }
+
+    TextChange inverse = {};
+    inverse.layer = layer;
+    inverse.text = layer->text;
+    inverse.should_exist = exists;
+    inverse.below_id = exists && layer->prev ? layer->prev->id : -1;
+
+    if ( change.should_exist ) {
+        layer->text = change.text;
+        if ( !exists ) {
+            milton_link_layer(milton, layer, change.below_id);
+        }
+    }
+    else {
+        remove_text(milton, layer);
+    }
+    inverse.exists_now = layer_exists(milton, layer);
+    push(to, inverse);
+    milton->text_tool->has_changed = true;
+    return true;
+}
+
 static void
 commit_change(Milton* milton)
 {
     TextTool* tool = milton->text_tool;
+    CanvasState* canvas = milton->canvas;
     Layer* layer = tool->layer;
     TextBlock* before = tool->before;
 
+    TextChange undo = {};
+    undo.layer = layer;
+    undo.text = before;
+    undo.should_exist = before != NULL;
+    undo.below_id = layer->prev ? layer->prev->id : -1;
+
     if ( text_is_blank(&tool->block) ) {
-        layer->text = NULL;
-        if ( layer->next || layer->prev ) {
-            milton_unlink_layer(milton, layer);
-        }
+        remove_text(milton, layer);
     }
     else if ( before && text_is_equal(before, &tool->block) ) {
         layer->text = before;
     }
     else {
-        layer->text = text_copy(&milton->canvas->arena, &tool->block);
+        layer->text = text_copy(&canvas->arena, &tool->block);
+    }
+
+    if ( layer->text != before ) {
+        undo.exists_now = layer_exists(milton, layer);
+        push(&canvas->text_undo, undo);
+        push(&canvas->history, HistoryElement{ HistoryElement_TEXT, layer->id });
+        milton_clear_redo(milton);
     }
     text_tool_reset(tool);
     tool->has_changed = true;
@@ -159,6 +217,17 @@ text_tool_finish(Milton* milton)
         if ( should_return && layer ) {
             milton_set_working_layer(milton, layer);
         }
+    }
+}
+
+void
+text_tool_finish_dragging(Milton* milton)
+{
+    TextTool* tool = milton->text_tool;
+    if ( tool->layer && !tool->is_typing ) {
+        b32 is_dragging = tool->drag != TextDrag_NONE;
+        text_tool_finish(milton);
+        tool->drag = is_dragging ? TextDrag_IGNORE : TextDrag_NONE;
     }
 }
 

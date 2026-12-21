@@ -59,13 +59,23 @@ enum BrushEnum
 enum HistoryElementType
 {
     HistoryElement_STROKE_ADD,
+    HistoryElement_TEXT,
     //HistoryElement_LAYER_DELETE,
 };
 
 struct HistoryElement
 {
     int type;
-    i32 layer_id;  // HistoryElement_STROKE_ADD
+    i32 layer_id;
+};
+
+struct TextChange
+{
+    Layer*     layer;
+    TextBlock* text;
+    b32        should_exist;
+    i32        below_id;     // -1 for the bottom layer
+    b32        exists_now;
 };
 
 struct MiltonGui;
@@ -89,6 +99,8 @@ struct CanvasState
     DArray<HistoryElement> redo_stack;
     //Layer**         layer_graveyard;
     DArray<Stroke>         stroke_graveyard;
+    DArray<TextChange>     text_undo;
+    DArray<TextChange>     text_redo;
 
     i32         stroke_id_count;
 };
@@ -371,6 +383,8 @@ void milton_new_layer_with_id(Milton* milton, i32 new_id);
 void milton_set_working_layer(Milton* milton, Layer* layer);
 void milton_delete_working_layer(Milton* milton);
 void milton_unlink_layer(Milton* milton, Layer* layer);
+void milton_link_layer(Milton* milton, Layer* layer, i32 below_id);
+void milton_clear_redo(Milton* milton);
 void milton_set_background_color(Milton* milton, v3f background_color);
 
 // Set the center of the zoom

@@ -630,8 +630,11 @@ milton_take_snapshot(Milton* milton)
 
     if ( milton->canvas->history.count > 0 ) {
         reserve(&s->history, milton->canvas->history.count + 1);
-        s->history.count = milton->canvas->history.count;
-        memcpy(s->history.data, milton->canvas->history.data, (size_t)s->history.count * sizeof(HistoryElement));
+        for ( i64 i = 0; i < milton->canvas->history.count; ++i ) {
+            if ( milton->canvas->history.data[i].type == HistoryElement_STROKE_ADD ) {
+                push(&s->history, milton->canvas->history.data[i]);
+            }
+        }
     }
 
     s->grid_rows = milton->grid_rows;
