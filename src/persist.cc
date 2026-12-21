@@ -1128,7 +1128,8 @@ platform_settings_save(PlatformSettings* prefs)
 static b32
 read_settings_with_missing_actions(MiltonSettings* settings, FILE* fd, int num_missing)
 {
-    const int first_missing = Action_FIT_LAYER + 1 - num_missing;
+    const int last_action = Action_MODE_TEXT;
+    const int first_missing = last_action + 1 - num_missing;
     const int num_old_bindings = Action_COUNT_WITH_RELEASE - num_missing;
     MiltonSettings old = {};
 
@@ -1145,7 +1146,7 @@ read_settings_with_missing_actions(MiltonSettings* settings, FILE* fd, int num_m
             if ( b.action >= first_missing ) {
                 b.action = (BindableAction)(b.action + num_missing);
             }
-            for ( int m = first_missing; m <= Action_FIT_LAYER; ++m ) {
+            for ( int m = first_missing; m <= last_action; ++m ) {
                 if ( b.action != Action_NONE
                      && b.bound_key == bindings[m].bound_key && b.modifiers == bindings[m].modifiers ) {
                     bindings[m].bound_key = Binding::UNBOUND;
@@ -1169,11 +1170,9 @@ milton_settings_load(MiltonSettings* settings)
     if ( fd ) {
         u16 struct_size = 0;
         if ( fread(&struct_size, sizeof(u16), 1, fd) ) {
-            if (struct_size == sizeof(*settings) - sizeof(Binding)) {
-                ok = read_settings_with_missing_actions(settings, fd, 1);
-            }
-            else if (struct_size == sizeof(*settings) - 2*sizeof(Binding)) {
-                ok = read_settings_with_missing_actions(settings, fd, 2);
+            int num_missing = ((int)sizeof(*settings) - struct_size) / (int)sizeof(Binding);
+            if (num_missing >= 1 && num_missing <= 3 && struct_size == sizeof(*settings) - num_missing*sizeof(Binding)) {
+                ok = read_settings_with_missing_actions(settings, fd, num_missing);
             }
             else if (struct_size <= sizeof(*settings)) {
                 if ( fread(settings, sizeof(*settings), 1, fd) ) {

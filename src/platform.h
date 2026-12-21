@@ -77,6 +77,7 @@ struct PlatformState
     SDL_Cursor* cursor_hand;
     SDL_Cursor* cursor_crosshair;
     SDL_Cursor* cursor_sizeall;
+    SDL_Cursor* cursor_ibeam;
     SDL_Cursor* cursor_brush;  // Custom cursor.
 
     // Current keyboard layout.

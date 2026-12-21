@@ -11,6 +11,7 @@
 #include "gui.h"
 #include "persist.h"
 #include "bindings.h"
+#include "text_tool.h"
 
 
 static void
@@ -498,8 +499,12 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
 
                 break;
             }
+            case SDL_TEXTINPUT:
             case SDL_KEYDOWN: {
-                shortcut_handle_key(milton, platform, &event, &milton_input, /*is_keyup*/false);
+                b32 is_text = !ImGui::GetIO().WantCaptureKeyboard && text_tool_event(milton, &event);
+                if ( !is_text && event.type == SDL_KEYDOWN ) {
+                    shortcut_handle_key(milton, platform, &event, &milton_input, /*is_keyup*/false);
+                }
             } break;
             case SDL_KEYUP: {
                 if ( event.key.windowID != platform->window_id ) {
@@ -840,6 +845,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
         platform.cursor_hand      = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_HAND);
         platform.cursor_crosshair = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_CROSSHAIR);
         platform.cursor_sizeall   = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_SIZEALL);
+        platform.cursor_ibeam     = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_IBEAM);
 
         cursor_set_and_show(platform.cursor_default);
     }
@@ -943,6 +949,9 @@ milton_main(bool is_fullscreen, char* file_to_open)
                               && is_inside_rect_scalar(get_bounds_for_picker_and_colors(&milton->gui->picker), x,y) ) {
                         cursor_set_and_show(platform.cursor_default);
                     }
+                    else if ( milton->current_mode == MiltonMode::TEXT ) {
+                        cursor_set_and_show(text_tool_cursor(milton, &platform));
+                    }
                     else if ( milton->current_mode == MiltonMode::PEN ||
                               milton->current_mode == MiltonMode::ERASER ||
                               mode_is_for_primitives(milton->current_mode) ) {
@@ -1036,6 +1045,7 @@ milton_main(bool is_fullscreen, char* file_to_open)
         }
         {
             ImGuiIO& io = ImGui::GetIO(); (void)io;
+            text_tool_draw_overlay(milton);
             ImGui::Render();
             SDL_GL_MakeCurrent(window, gl_context);
             PUSH_GRAPHICS_GROUP("ImGui");
@@ -1067,7 +1077,12 @@ milton_main(bool is_fullscreen, char* file_to_open)
         #endif
         // IMGUI events might update until the frame after they are created.
         if ( !platform.force_next_frame ) {
-            SDL_WaitEvent(NULL);
+            if ( text_tool_needs_ticks(milton) ) {
+                SDL_WaitEventTimeout(NULL, 100);
+            }
+            else {
+                SDL_WaitEvent(NULL);
+            }
         }
         else {
             platform.force_next_frame = false;

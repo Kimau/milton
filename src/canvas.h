@@ -132,5 +132,6 @@ namespace layer {
     i32     number_of_layers (Layer* root);
     void    free_layers (Layer* root);
     i64     count_strokes (Layer* root);
+    b32     has_content (Layer* root);
     i64     count_clipped_strokes (Layer* root, i32 num_workers);
 }

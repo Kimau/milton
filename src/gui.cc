@@ -441,7 +441,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
             if ( ImGui::BeginMenu(loc(TXT_file)) ) {
                 if ( ImGui::MenuItem(loc(TXT_new_milton_canvas)) ) {
                     b32 save_file = false;
-                    if ( layer::count_strokes(milton->canvas->root_layer) > 0 ) {
+                    if ( layer::has_content(milton->canvas->root_layer) ) {
                         if ( milton->flags & MiltonStateFlags_DEFAULT_CANVAS ) {
                             save_file = platform_dialog_yesno(loc(TXT_default_will_be_cleared), "Save?");
                         }
@@ -471,7 +471,7 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                     // If current canvas is MiltonPersist, then prompt to save
                     if ( ( milton->flags & MiltonStateFlags_DEFAULT_CANVAS ) ) {
                         b32 save_file = false;
-                        if ( layer::count_strokes(milton->canvas->root_layer) > 0 ) {
+                        if ( layer::has_content(milton->canvas->root_layer) ) {
                             save_file = platform_dialog_yesno(loc(TXT_default_will_be_cleared), "Save?");
                         }
                         if ( save_file ) {
@@ -598,6 +598,10 @@ gui_menu(MiltonInput* input, PlatformState* platform, Milton* milton, b32& show_
                 // Eraser
                 if ( ImGui::MenuItem(loc(TXT_eraser)) ) {
                     input->mode_to_set = MiltonMode::ERASER;
+                }
+                // Text
+                if ( ImGui::MenuItem(loc(TXT_text)) ) {
+                    input->mode_to_set = MiltonMode::TEXT;
                 }
                 // Panning
                 char* move_str = platform->is_panning==false? loc(TXT_move_canvas) : loc(TXT_stop_moving_canvas);

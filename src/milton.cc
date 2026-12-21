@@ -11,6 +11,7 @@
 #include "localization.h"
 #include "persist.h"
 #include "platform.h"
+#include "text_tool.h"
 #include "vector.h"
 #include "bindings.h"
 
@@ -193,7 +194,7 @@ static size_t
 get_gui_visibility_index(Milton* milton)
 {
     size_t idx = Milton::GuiVisibleCategory_OTHER;
-    if (current_mode_is_for_drawing(milton)) {
+    if (current_mode_is_for_drawing(milton) || milton->current_mode == MiltonMode::TEXT) {
         idx = Milton::GuiVisibleCategory_DRAWING;
     }
     else if (milton->current_mode == MiltonMode::EXPORTING) {
@@ -740,6 +741,8 @@ milton_init(Milton* milton, i32 width, i32 height, f32 ui_scale, PATH_CHAR* file
     milton->drag_brush = arena_alloc_elem(&milton->root_arena, MiltonDragBrush);
     milton->drag_zoom = arena_alloc_elem(&milton->root_arena, MiltonDragZoom);
     milton->transform = arena_alloc_elem(&milton->root_arena, TransformMode);
+    milton->text_tool = arena_alloc_elem(&milton->root_arena, TextTool);
+    text_tool_init(milton->text_tool);
 
     milton->persist->target_MB_per_sec = 0.2f;
     milton->persist->file_mutex = SDL_CreateMutex();
@@ -897,6 +900,7 @@ milton_reset_canvas(Milton* milton)
     CanvasState* canvas = milton->canvas;
 
     milton->has_last_lift = false;
+    text_tool_reset(milton->text_tool);
 
     gpu_free_strokes(milton->renderer, milton->canvas);
     milton->persist->mlt_binary_version = MILTON_MINOR_VERSION;
@@ -975,9 +979,19 @@ pop_mode(Milton* milton)
     return result;
 }
 
+static void
+finish_text_before_changing_mode(Milton* milton, MiltonMode mode)
+{
+    if (milton->current_mode == MiltonMode::TEXT && mode != MiltonMode::EYEDROPPER) {
+        text_tool_finish(milton);
+        milton->text_tool->drag = TextDrag_NONE;
+    }
+}
+
 MiltonMode
 milton_leave_mode(Milton* milton)
 {
+    finish_text_before_changing_mode(milton, MiltonMode::MODE_COUNT);
     if (milton->current_mode == MiltonMode::EYEDROPPER) {
         eyedropper_deinit(milton->eyedropper);
     }
@@ -990,6 +1004,7 @@ void
 milton_enter_mode(Milton* milton, MiltonMode mode)
 {
     if ( mode != milton->current_mode ) {
+        finish_text_before_changing_mode(milton, mode);
         if (mode == MiltonMode::EYEDROPPER) {
             eyedropper_init(milton);
         }
@@ -1173,20 +1188,31 @@ milton_set_working_layer(Milton* milton, Layer* layer)
 }
 
 void
+milton_unlink_layer(Milton* milton, Layer* layer)
+{
+    mlt_assert( layer->next || layer->prev );
+
+    if (layer->next) layer->next->prev = layer->prev;
+    if (layer->prev) layer->prev->next = layer->next;
+
+    if ( layer == milton->canvas->root_layer ) {
+        milton->canvas->root_layer = layer->next;
+    }
+    if ( layer == milton->canvas->working_layer ) {
+        milton_set_working_layer(milton, layer->next ? layer->next : layer->prev);
+    }
+}
+
+void
 milton_delete_working_layer(Milton* milton)
 {
     Layer* layer = milton->canvas->working_layer;
     if ( layer->next || layer->prev ) {
-        if (layer->next) layer->next->prev = layer->prev;
-        if (layer->prev) layer->prev->next = layer->next;
-
-        Layer* wl = NULL;
-        if (layer->next) wl = layer->next;
-        else wl = layer->prev;
-        milton_set_working_layer(milton, wl);
-    }
-    if ( layer == milton->canvas->root_layer ) {
-        milton->canvas->root_layer = milton->canvas->working_layer;
+        if ( milton->text_tool->layer == layer ) {
+            layer->text = milton->text_tool->before;
+            text_tool_reset(milton->text_tool);
+        }
+        milton_unlink_layer(milton, layer);
     }
 }
 
@@ -1439,7 +1465,7 @@ void
 drag_zoom_start(Milton* milton, v2i pointer)
 {
     if ( milton->current_mode != MiltonMode::DRAG_ZOOM &&
-         current_mode_is_for_drawing(milton) ) {
+         (current_mode_is_for_drawing(milton) || milton->current_mode == MiltonMode::TEXT) ) {
         i64 size = milton->view->scale;
         milton->drag_zoom->start_point = platform_cursor_get_position(milton->platform);
         milton->drag_zoom->last_point = milton->drag_zoom->start_point;
@@ -1509,6 +1535,31 @@ milton_fit_working_layer(Milton* milton)
     v2l origin = {};
     double left = 0, right = 0, top = 0, bottom = 0;
 
+    auto add_point = [&](v2l point, double radius) {
+        if ( !has_bounds ) {
+            origin = point;
+        }
+        v2l p = point - origin;
+        double x = p.x * cos_angle + p.y * sin_angle;
+        double y = p.y * cos_angle - p.x * sin_angle;
+        left = has_bounds ? min(left, x - radius) : x - radius;
+        right = has_bounds ? max(right, x + radius) : x + radius;
+        top = has_bounds ? min(top, y - radius) : y - radius;
+        bottom = has_bounds ? max(bottom, y + radius) : y + radius;
+        has_bounds = true;
+    };
+
+    if ( TextBlock* text = milton->canvas->working_layer->text ) {
+        TextLayout layout = {};
+        text_layout(text, &layout);
+        v2l corners[4];
+        text_get_corners(text, layout.height, corners);
+        for ( int i = 0; i < 4; ++i ) {
+            add_point(corners[i], 0);
+        }
+        text_layout_free(&layout);
+    }
+
     StrokeIterator iter = {};
     for ( Stroke* s = stroke_iter_init(&milton->canvas->working_layer->strokes, &iter);
           s != NULL;
@@ -1517,27 +1568,7 @@ milton_fit_working_layer(Milton* milton)
             continue;
         }
         for ( i32 i = 0; i < s->num_points; ++i ) {
-            if ( !has_bounds ) {
-                origin = s->points[i];
-            }
-            v2l p = s->points[i] - origin;
-            double x = p.x * cos_angle + p.y * sin_angle;
-            double y = p.y * cos_angle - p.x * sin_angle;
-            double radius = (double)s->pressures[i] * s->brush.radius;
-
-            if ( !has_bounds ) {
-                left = x - radius;
-                right = x + radius;
-                top = y - radius;
-                bottom = y + radius;
-                has_bounds = true;
-            }
-            else {
-                left = min(left, x - radius);
-                right = max(right, x + radius);
-                top = min(top, y - radius);
-                bottom = max(bottom, y + radius);
-            }
+            add_point(s->points[i], (double)s->pressures[i] * s->brush.radius);
         }
     }
 
@@ -1658,6 +1689,10 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
     milton->render_settings.do_full_redraw = false;
 
+    if ( !(milton->flags & MiltonStateFlags_RUNNING) ) {
+        text_tool_finish(milton);
+    }
+
     b32 brush_outline_should_draw = false;
     int render_flags = RenderBackendFlags_NONE;
 
@@ -1734,7 +1769,15 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     }
 
     { // Undo / Redo
-        if ( (input->flags & MiltonInputFlags_UNDO) ) {
+        if ( text_tool_is_typing(milton) ) {
+            if ( input->flags & MiltonInputFlags_UNDO ) {
+                text_tool_undo_typing(milton);
+            }
+            else if ( input->flags & MiltonInputFlags_REDO ) {
+                text_tool_redo_typing(milton);
+            }
+        }
+        else if ( (input->flags & MiltonInputFlags_UNDO) ) {
             // Grab undo elements. They might be from deleted layers, so discard dead results.
             while ( milton->canvas->history.count > 0 ) {
                 HistoryElement h = pop(&milton->canvas->history);
@@ -1827,12 +1870,26 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     else {
         milton->working_stroke.flags &= ~StrokeFlag_ERASER;
     }
-    if ( current_mode_is_for_drawing(milton) &&
+    b32 is_text_mode = milton->current_mode == MiltonMode::TEXT;
+    if ( (current_mode_is_for_drawing(milton) || is_text_mode) &&
         (input->input_count > 0 || end_stroke) ) {
         if ( !is_user_drawing(milton)
+             && milton->text_tool->drag == TextDrag_NONE
              && gui_consume_input(milton->gui, input, milton->platform->pointer_is_secondary) ) {
             milton_update_brushes(milton);
             gpu_update_picker(milton->renderer, &milton->gui->picker);
+        }
+        else if ( is_text_mode ) {
+            if ( !milton->gui->owns_user_input ) {
+                text_tool_input(milton, input, end_stroke);
+            }
+        }
+        else if ( milton->canvas->working_layer->text ) {
+            if ( !milton->gui->owns_user_input && input->input_count > 0
+                 && milton->current_mode != MiltonMode::DRAG_BRUSH_SIZE
+                 && milton->current_mode != MiltonMode::DRAG_ZOOM ) {
+                text_tool_show_hint(milton);
+            }
         }
         else if ( !milton->gui->owns_user_input
                   && (milton->canvas->working_layer->flags & LayerFlags_VISIBLE) ) {
@@ -1914,6 +1971,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         transform_tick(milton, input);
     }
 
+    text_tool_tick(milton);
+
     // ---- End stroke
     if ( end_stroke ) {
         if ( picker_stop_editing_secondary(&milton->gui->picker) ) {
@@ -1994,6 +2053,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                 MiltonMode::PRIMITIVE_LINE,
                 MiltonMode::PRIMITIVE_RECTANGLE,
                 MiltonMode::PRIMITIVE_GRID,
+                MiltonMode::TEXT,
             };
 
             for ( size_t i = 0; i < array_count(toggleable_modes); ++i ) {
@@ -2054,6 +2114,12 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
         should_save = true;
         // Don't want to leave the system with the cursor hidden.
         platform_cursor_show();
+    }
+
+    if ( milton->text_tool->has_changed ) {
+        milton->text_tool->has_changed = false;
+        milton->render_settings.do_full_redraw = true;
+        should_save = true;
     }
 
     if ( should_save ) {
@@ -2149,7 +2215,8 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                        && !milton->gui->owns_user_input
                        && !gui_point_hovers(milton->gui, milton->platform->pointer)
                        && !(input->flags & (MiltonInputFlags_PANNING | MiltonInputFlags_IMGUI_GRABBED_INPUT))
-                       && (milton->canvas->working_layer->flags & LayerFlags_VISIBLE);
+                       && (milton->canvas->working_layer->flags & LayerFlags_VISIBLE)
+                       && !milton->canvas->working_layer->text;
     if ( preview_line ) {
         Stroke* ws = &milton->working_stroke;
         ws->flags &= ~StrokeFlag_ERASER;

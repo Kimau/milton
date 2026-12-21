@@ -123,6 +123,8 @@ init_localization()
         EN(TXT_svg_order_drawing, "Keep the layer and drawing order");
         EN(TXT_svg_order_islands, "Group separate strokes (smaller file)");
         EN(TXT_svg_include_background, "Include the background color");
+        EN(TXT_text, "Text");
+        EN(TXT_MSG_text_layer_cant_be_painted, "This is a text layer. Pick another layer to paint, or press T to edit the text.");
         EN(TXT_export, "Export");
 
         EN(TXT_Action_DECREASE_BRUSH_SIZE, "Decrease brush size");
@@ -162,6 +164,7 @@ init_localization()
         EN(TXT_Action_TRANSFORM, "Rotate");
         EN(TXT_Action_SWAP_COLORS, "Swap primary and secondary colors");
         EN(TXT_Action_FIT_LAYER, "Fit current layer to window");
+        EN(TXT_Action_MODE_TEXT, "Switch to text");
     #if MILTON_ENABLE_PROFILING
         EN(TXT_Action_TOGGLE_DEBUG_WINDOW, "Toggle debug window");
     #endif
@@ -220,6 +223,7 @@ init_localization()
         g_command_abbreviations [TXT_decrease_brush_size]   = " [ ";
         g_command_abbreviations [TXT_increase_brush_size]   = " ] ";
         g_command_abbreviations [TXT_eye_dropper]           = "i";
+        g_command_abbreviations [TXT_text]                  = "T";
         g_command_abbreviations [TXT_switch_to_brush]       = "B";
         g_command_abbreviations [TXT_switch_to_primitive_line] = "L";
         g_command_abbreviations [TXT_switch_to_primitive_rectangle] = "R";

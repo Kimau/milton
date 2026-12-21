@@ -71,6 +71,7 @@ set_default_bindings(MiltonBindings* bs)
     binding(bs, Modifier_NONE, 'i', Action_MODE_EYEDROPPER);
     binding(bs, Modifier_NONE, 'x', Action_SWAP_COLORS);
     binding(bs, Modifier_NONE, 'f', Action_FIT_LAYER);
+    binding(bs, Modifier_NONE, 't', Action_MODE_TEXT);
     binding(bs, Modifier_NONE, 'l', Action_MODE_PRIMITIVE_LINE);
     binding(bs, Modifier_NONE, 'r', Action_MODE_PRIMITIVE_RECTANGLE);
     binding(bs, Modifier_NONE, 'g', Action_MODE_PRIMITIVE_GRID);
@@ -132,7 +133,7 @@ binding_dispatch_action(BindableAction a, MiltonInput* input, Milton* milton, v2
         } break;
         case Action_NEW: {
             YesNoCancelAnswer save_file = YesNoCancelAnswer::NO_;
-            if ( layer::count_strokes(milton->canvas->root_layer) > 0 ) {
+            if ( layer::has_content(milton->canvas->root_layer) ) {
                 if ( milton->flags & MiltonStateFlags_DEFAULT_CANVAS ) {
                     save_file = platform_dialog_yesnocancel(default_will_be_lost, "Save?");
                 }
@@ -178,7 +179,7 @@ binding_dispatch_action(BindableAction a, MiltonInput* input, Milton* milton, v2
             // If current canvas is MiltonPersist, then prompt to save
             if ( ( milton->flags & MiltonStateFlags_DEFAULT_CANVAS ) ) {
                 b32 save_file = false;
-                if ( layer::count_strokes(milton->canvas->root_layer) > 0 ) {
+                if ( layer::has_content(milton->canvas->root_layer) ) {
                     save_file = platform_dialog_yesno(default_will_be_lost, "Save?");
                 }
                 if ( save_file ) {
@@ -289,6 +290,9 @@ binding_dispatch_action(BindableAction a, MiltonInput* input, Milton* milton, v2
         case Action_FIT_LAYER: {
             milton_fit_working_layer(milton);
             input->flags |= MiltonInputFlags_FULL_REFRESH;
+        } break;
+        case Action_MODE_TEXT: {
+            input->mode_to_set = MiltonMode::TEXT;
         } break;
 #if MILTON_ENABLE_PROFILING
         case Action_TOGGLE_DEBUG_WINDOW: {

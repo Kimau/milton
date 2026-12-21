@@ -16,6 +16,7 @@
 #include "sdl_milton.cc"
 #include "svg_export.cc"
 #include "text.cc"
+#include "text_tool.cc"
 #include "utils.cc"
 #include "vector.cc"
 

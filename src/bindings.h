@@ -46,6 +46,7 @@ enum BindableAction
     Action_TRANSFORM,
     Action_SWAP_COLORS,
     Action_FIT_LAYER,
+    Action_MODE_TEXT,
 
     #if MILTON_ENABLE_PROFILING
         // Debug bindings

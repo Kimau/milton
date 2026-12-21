@@ -942,6 +942,276 @@ test_text_layout(Milton* milton)
     EXPECT_TRUE( utf8_decode(&bad) == 'a' && utf8_decode(&bad) == 0xFFFD && utf8_decode(&bad) == 0xFFFD && *bad == 0 );
 }
 
+static void
+test_enter_text_mode(Milton* milton)
+{
+    MiltonInput input = {};
+    input.mode_to_set = MiltonMode::TEXT;
+    milton_update_and_render(milton, &input);
+}
+
+static void
+test_click(Milton* milton, int x, int y)
+{
+    test_frame(milton, 0, 1, x, y);
+    test_frame(milton, MiltonInputFlags_END_STROKE|MiltonInputFlags_CLICKUP, 1, x, y);
+}
+
+static void
+test_drag(Milton* milton, int x0, int y0, int x1, int y1)
+{
+    test_frame(milton, 0, 1, x0, y0);
+    test_frame(milton, 0, 1, (x0 + x1)/2, (y0 + y1)/2);
+    test_frame(milton, MiltonInputFlags_END_STROKE|MiltonInputFlags_CLICKUP, 1, x1, y1);
+}
+
+static void
+test_type(Milton* milton, const char* str)
+{
+    for ( const char* c = str; *c; ++c ) {
+        SDL_Event e = {};
+        e.type = SDL_TEXTINPUT;
+        e.text.text[0] = *c;
+        EXPECT_TRUE( text_tool_event(milton, &e) );
+    }
+    test_frame(milton, 0);
+}
+
+static void
+test_key(Milton* milton, SDL_Keycode key, int mod = 0, int times = 1)
+{
+    SDL_Event e = {};
+    e.type = SDL_KEYDOWN;
+    e.key.keysym.sym = key;
+    e.key.keysym.mod = (u16)mod;
+    for ( int i = 0; i < times; ++i ) {
+        text_tool_event(milton, &e);
+    }
+    test_frame(milton, 0);
+}
+
+static b32
+test_text_is(TextBlock* b, const char* expected)
+{
+    char* str = b ? text_to_utf8(b->chars, b->num_chars) : NULL;
+    b32 ok = str && strcmp(str, expected) == 0;
+    if ( !ok ) {
+        fprintf(stderr, "Got '%s', expected '%s'\n", str ? str : "no text", expected);
+    }
+    if ( str ) {
+        mlt_free(str, "Text");
+    }
+    return ok;
+}
+
+static v2i
+test_text_point(Milton* milton, TextBlock* b, f64 x, f64 y)
+{
+    TextTransform t = text_transform(b, milton->view, milton->view->scale);
+    TextLayout layout = {};
+    text_layout(b, &layout);
+    v2d p = text_to_raster(&t, v2d{ x*b->width, y*layout.height });
+    text_layout_free(&layout);
+    return v2i{ (i32)round(p.x), (i32)round(p.y) };
+}
+
+void
+test_text_tool(Milton* milton)
+{
+    TestImage image = {};
+    TextTool* tool = milton->text_tool;
+    Layer* layer = test_new_canvas(milton);
+    test_enter_text_mode(milton);
+    EXPECT_TRUE( milton->current_mode == MiltonMode::TEXT );
+
+    test_drag(milton, 420, 120, 620, 180);
+    Layer* text = layer->next;
+    EXPECT_TRUE( text && text->text && tool->is_typing );
+    EXPECT_TRUE( text->text->width == 200*1024 );
+    test_type(milton, "Hello wrld this wraps");
+    EXPECT_TRUE( test_text_is(text->text, "Hello wrld this wraps") );
+    TextLayout layout = {};
+    text_layout(text->text, &layout);
+    EXPECT_TRUE( layout.lines.count > 1 );
+    EXPECT_TRUE( test_render_all(milton, &image, 0) );
+    int num_painted = 0;
+    for ( int i = 0; i < image.w*image.h; ++i ) {
+        num_painted += image.pixels[4*i + 3] != 0;
+    }
+    EXPECT_TRUE( num_painted > 500 );
+
+    test_key(milton, SDLK_HOME, KMOD_LCTRL);
+    test_key(milton, SDLK_RIGHT, KMOD_LCTRL);
+    test_key(milton, SDLK_RIGHT);
+    test_type(milton, "o");
+    EXPECT_TRUE( test_text_is(text->text, "Hello world this wraps") );
+    test_key(milton, SDLK_LEFT, KMOD_LCTRL);
+    test_key(milton, SDLK_RIGHT, KMOD_LCTRL|KMOD_LSHIFT);
+    test_type(milton, "x");
+    EXPECT_TRUE( test_text_is(text->text, "Hello xthis wraps") );
+    test_key(milton, SDLK_z, KMOD_LCTRL);
+    EXPECT_TRUE( test_text_is(text->text, "Hello world this wraps") );
+    test_key(milton, SDLK_y, KMOD_LCTRL);
+    EXPECT_TRUE( test_text_is(text->text, "Hello xthis wraps") );
+    test_key(milton, SDLK_BACKSPACE);
+    test_key(milton, SDLK_DELETE, KMOD_LCTRL);
+    EXPECT_TRUE( test_text_is(text->text, "Hello wraps") );
+    test_key(milton, SDLK_END);
+    test_key(milton, SDLK_RETURN);
+    test_type(milton, "abc");
+    test_key(milton, SDLK_UP);
+    test_key(milton, SDLK_DOWN);
+    test_type(milton, "d");
+    EXPECT_TRUE( test_text_is(text->text, "Hello wraps\nabcd") );
+    test_key(milton, SDLK_LEFT, 0, 100);
+    test_key(milton, SDLK_BACKSPACE);
+    test_key(milton, SDLK_RIGHT, 0, 100);
+    test_key(milton, SDLK_DELETE);
+    EXPECT_TRUE( test_text_is(text->text, "Hello wraps\nabcd") );
+
+    test_key(milton, SDLK_ESCAPE);
+    EXPECT_TRUE( !tool->is_typing && text->text != &tool->block );
+    EXPECT_TRUE( milton->canvas->working_layer == layer );
+    EXPECT_TRUE( milton->current_mode == MiltonMode::TEXT );
+    EXPECT_TRUE( test_text_is(text->text, "Hello wraps\nabcd") );
+
+    text_layout(text->text, &layout);
+    v2i p = test_text_point(milton, text->text, (text_caret_x(&layout, 14) + 100)/text->text->width, 0.8);
+    test_click(milton, p.x, p.y);
+    EXPECT_TRUE( tool->is_typing && milton->canvas->working_layer == text );
+    test_type(milton, "-");
+    EXPECT_TRUE( test_text_is(text->text, "Hello wraps\nab-cd") );
+    test_click(milton, 100, 500);
+    EXPECT_TRUE( !tool->is_typing && milton->canvas->working_layer == layer );
+    EXPECT_TRUE( layer::number_of_layers(layer) == 2 );
+
+    test_click(milton, 100, 500);
+    EXPECT_TRUE( layer::number_of_layers(layer) == 3 && tool->is_typing );
+    test_key(milton, SDLK_ESCAPE);
+    EXPECT_TRUE( layer::number_of_layers(layer) == 2 && milton->canvas->working_layer == layer );
+
+    test_set_view(milton, 700, 0.4f);
+    milton_set_working_layer(milton, text);
+    TextBlock start = *text->text;
+    v2i left = test_text_point(milton, text->text, 0, 0.5);
+    v2i right = test_text_point(milton, text->text, 1, 0.5);
+    v2i to = test_text_point(milton, text->text, 1.5, 0.5);
+    test_drag(milton, right.x, right.y, to.x, to.y);
+    EXPECT_TRUE( fabs(text->text->width/start.width - 1.5) < 0.01 );
+    EXPECT_TRUE( text->text->position == start.position );
+
+    start = *text->text;
+    v2i far_corner = test_text_point(milton, text->text, 1, 1);
+    v2i corner = test_text_point(milton, text->text, 0, 0);
+    to = test_text_point(milton, text->text, 0.5, 0.5);
+    test_drag(milton, corner.x, corner.y, to.x, to.y);
+    EXPECT_TRUE( fabs(text->text->style.size/start.style.size - 0.5) < 0.02 );
+    EXPECT_TRUE( fabs(text->text->width/start.width - 0.5) < 0.02 );
+    v2i corner_after = test_text_point(milton, text->text, 1, 1);
+    EXPECT_TRUE( abs(corner_after.x - far_corner.x) <= 1 && abs(corner_after.y - far_corner.y) <= 1 );
+
+    start = *text->text;
+    left = test_text_point(milton, text->text, 0, 0.5);
+    right = test_text_point(milton, text->text, 1, 0.5);
+    to = test_text_point(milton, text->text, 0.25, 0.5);
+    test_drag(milton, left.x, left.y, to.x, to.y);
+    corner_after = test_text_point(milton, text->text, 1, 0.5);
+    EXPECT_TRUE( text->text->width < start.width );
+    EXPECT_TRUE( abs(corner_after.x - right.x) <= 1 && abs(corner_after.y - right.y) <= 1 );
+
+    start = *text->text;
+    v2i top = test_text_point(milton, text->text, 0.5, 0);
+    corner = test_text_point(milton, text->text, 0, 0);
+    v2i below = test_text_point(milton, text->text, 0, 1);
+    f64 up_x = (corner.x - below.x)/hypot(corner.x - below.x, corner.y - below.y);
+    f64 up_y = (corner.y - below.y)/hypot(corner.x - below.x, corner.y - below.y);
+    top.x += (i32)round(4*up_x);
+    top.y += (i32)round(4*up_y);
+    test_drag(milton, top.x, top.y, top.x + 37, top.y - 21);
+    corner_after = test_text_point(milton, text->text, 0, 0);
+    EXPECT_TRUE( abs(corner_after.x - corner.x - 37) <= 1 && abs(corner_after.y - corner.y + 21) <= 1 );
+    EXPECT_TRUE( text->text->width == start.width && text->text->style.size == start.style.size );
+
+    milton_set_working_layer(milton, layer);
+    test_drag(milton, 50, 500, 250, 540);
+    test_type(milton, "upright");
+    TextBlock* upright = milton->canvas->working_layer->text;
+    corner = test_text_point(milton, upright, 0, 0);
+    corner_after = test_text_point(milton, upright, 1, 0);
+    EXPECT_TRUE( corner.x == 50 && corner.y == 500 && corner_after.x == 250 && corner_after.y == 500 );
+
+    milton_delete_working_layer(milton);
+    test_frame(milton, 0);
+    EXPECT_TRUE( !tool->is_typing && layer::number_of_layers(layer) == 2 );
+
+    milton_set_working_layer(milton, layer);
+    test_drag(milton, 50, 500, 250, 540);
+    test_type(milton, "x");
+    milton_enter_mode(milton, MiltonMode::PEN);
+    EXPECT_TRUE( !tool->is_typing && milton->canvas->working_layer == layer );
+    EXPECT_TRUE( layer::number_of_layers(layer) == 3 );
+    test_drag(milton, 300, 300, 400, 320);
+    EXPECT_TRUE( layer->strokes.count == 1 );
+    milton_set_working_layer(milton, text);
+    test_drag(milton, 300, 300, 400, 320);
+    EXPECT_TRUE( text->strokes.count == 0 && milton->text_tool->hint_until_ms > 0 );
+
+    milton_fit_working_layer(milton);
+    corner = test_text_point(milton, text->text, 0, 0);
+    EXPECT_TRUE( corner.x >= 0 && corner.x < TEST_WIDTH && corner.y >= 0 && corner.y < TEST_HEIGHT );
+
+    // The canvas is freed before the last frame is drawn
+    milton_enter_mode(milton, MiltonMode::TEXT);
+    milton_reset_canvas(milton);
+    EXPECT_TRUE( text_tool_selected_layer(milton) == NULL );
+    milton_enter_mode(milton, MiltonMode::PEN);
+
+    text_layout_free(&layout);
+    mlt_free(image.pixels, "Bitmap");
+}
+
+void
+test_settings_conversion()
+{
+    MiltonSettings current = {};
+    set_default_bindings(&current.bindings);
+    PATH_CHAR fname[MAX_PATH] = TO_PATH_STR("user_settings.bin");
+    platform_fname_at_config(fname, MAX_PATH);
+
+    for ( int num_missing = 1; num_missing <= 3; ++num_missing ) {
+        MiltonSettings old = {};
+        old.peek_out_increment = 3;
+        int n = 0;
+        for ( int i = 0; i < Action_COUNT_WITH_RELEASE; ++i ) {
+            Binding b = current.bindings.bindings[i];
+            if ( i > Action_MODE_TEXT - num_missing && i <= Action_MODE_TEXT ) {
+                continue;
+            }
+            if ( b.action > Action_MODE_TEXT ) {
+                b.action = (BindableAction)(b.action - num_missing);
+            }
+            old.bindings.bindings[n++] = b;
+        }
+        old.bindings.bindings[Action_MODE_PEN].bound_key = 't';
+        u16 size = (u16)(sizeof(old) - num_missing*sizeof(Binding));
+        FILE* fd = platform_fopen(fname, TO_PATH_STR("wb"));
+        fwrite(&size, sizeof(size), 1, fd);
+        fwrite(&old, size, 1, fd);
+        fclose(fd);
+
+        MiltonSettings loaded = {};
+        EXPECT_TRUE( milton_settings_load(&loaded) );
+        EXPECT_TRUE( loaded.peek_out_increment == 3 );
+        for ( int i = 0; i < Action_COUNT_WITH_RELEASE; ++i ) {
+            Binding a = loaded.bindings.bindings[i];
+            Binding b = current.bindings.bindings[i];
+            i8 expected_key = i == Action_MODE_PEN ? 't' : i == Action_MODE_TEXT ? (i8)Binding::UNBOUND : b.bound_key;
+            EXPECT_TRUE( a.action == b.action && a.bound_key == expected_key && a.modifiers == b.modifiers );
+        }
+    }
+    platform_delete_file_at_config(TO_PATH_STR("user_settings.bin"), DeleteErrorTolerance_OK_NOT_EXIST);
+}
+
 static u32
 test_file_version(PATH_CHAR* path)
 {
@@ -1084,6 +1354,7 @@ main()
     RUN_TEST( test_simplify() );
     RUN_TEST( test_image_files() );
     RUN_TEST( test_svg_fitting() );
+    RUN_TEST( test_settings_conversion() );
 
     Milton* milton = init_drawing_tests();
     if ( milton ) {
@@ -1097,6 +1368,7 @@ main()
         RUN_TEST( test_fonts() );
         RUN_TEST( test_text_drawing(milton) );
         RUN_TEST( test_text_save_load(milton) );
+        RUN_TEST( test_text_tool(milton) );
         RUN_TEST( test_svg_export(milton) );
         RUN_TEST( test_svg_scenes(milton) );
         RUN_TEST( test_async_save(milton) );

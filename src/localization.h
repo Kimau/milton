@@ -107,6 +107,8 @@ enum Texts
     TXT_svg_order_islands,
     TXT_svg_include_background,
     TXT_export,
+    TXT_text,
+    TXT_MSG_text_layer_cant_be_painted,
 
     // Actions
     TXT_Action_FIRST,
@@ -147,6 +149,7 @@ enum Texts
     TXT_Action_TRANSFORM,
     TXT_Action_SWAP_COLORS,
     TXT_Action_FIT_LAYER,
+    TXT_Action_MODE_TEXT,
 
 #if MILTON_ENABLE_PROFILING
     TXT_Action_TOGGLE_DEBUG_WINDOW,

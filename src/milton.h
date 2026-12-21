@@ -40,6 +40,7 @@ enum class MiltonMode
     DRAG_BRUSH_SIZE,
     DRAG_ZOOM,
     TRANSFORM,  // Scale and rotate
+    TEXT,
 
     MODE_COUNT,
 };
@@ -73,6 +74,7 @@ struct CanvasView;
 struct Layer;
 struct MiltonPersist;
 struct MiltonBindings;
+struct TextTool;
 
 // Stuff than can be reset when unloading a canvas
 struct CanvasState
@@ -251,6 +253,7 @@ struct Milton
     MiltonDragZoom* drag_zoom;
     PeekOut* peek_out;
     TransformMode* transform;
+    TextTool* text_tool;
 
     // Primitives
     i32 grid_rows;
@@ -367,6 +370,7 @@ void milton_new_layer(Milton* milton);
 void milton_new_layer_with_id(Milton* milton, i32 new_id);
 void milton_set_working_layer(Milton* milton, Layer* layer);
 void milton_delete_working_layer(Milton* milton);
+void milton_unlink_layer(Milton* milton, Layer* layer);
 void milton_set_background_color(Milton* milton, v3f background_color);
 
 // Set the center of the zoom

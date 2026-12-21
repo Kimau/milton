@@ -247,6 +247,17 @@ namespace layer
         return count;
     }
 
+    b32
+    has_content(Layer* root)
+    {
+        for ( Layer *layer = root; layer != NULL; layer = layer->next ) {
+            if ( layer->strokes.count > 0 || layer->text ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     Layer*
     get_topmost(Layer* root)
     {
