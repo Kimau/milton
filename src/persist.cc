@@ -10,6 +10,7 @@
 #include "memory.h"
 #include "milton.h"
 #include "platform.h"
+#include "text.h"
 #include "tiny_jpeg.h"
 
 
@@ -73,6 +74,50 @@ read_brushes(Brush* brushes, i32 num_brushes, FILE* fd)
     return ok;
 }
 
+static b32
+read_text(Arena* arena, TextBlock** out_text, FILE* fd)
+{
+    TextBlock b = {};
+    i32 font_len = 0;
+    i32 text_len = 0;
+    b32 ok = fread_checked(&b.position, sizeof(b.position), 1, fd) &&
+             fread_checked(&b.angle, sizeof(b.angle), 1, fd) &&
+             fread_checked(&b.width, sizeof(b.width), 1, fd) &&
+             fread_checked(&b.style.size, sizeof(b.style.size), 1, fd) &&
+             fread_checked(&b.style.flags, sizeof(b.style.flags), 1, fd) &&
+             fread_checked(&b.style.align, sizeof(b.style.align), 1, fd) &&
+             fread_checked(&b.style.line_spacing, sizeof(b.style.line_spacing), 1, fd) &&
+             fread_checked(&b.style.color, sizeof(b.style.color), 1, fd) &&
+             fread_checked(&font_len, sizeof(font_len), 1, fd) &&
+             font_len > 0 && font_len < TEXT_MAX_FONT_NAME &&
+             fread_checked(b.style.font, 1, (size_t)font_len, fd) &&
+             fread_checked(&text_len, sizeof(text_len), 1, fd) &&
+             text_len > 0 && text_len <= TEXT_MAX_CHARS*4;
+
+    ok = ok && isfinite(b.angle) && isfinite(b.width) && b.width > 0
+         && isfinite(b.style.size) && b.style.size > 0
+         && isfinite(b.style.line_spacing) && b.style.line_spacing > 0
+         && b.style.align >= 0 && b.style.align < TextAlign_COUNT;
+
+    if ( ok ) {
+        char* str = (char*)mlt_calloc((size_t)text_len + 1, 1, "Text");
+        ok = str && fread_checked(str, 1, (size_t)text_len, fd);
+        if ( ok ) {
+            b.chars = arena_alloc_array(arena, text_len, u32);
+            for ( const char* c = str; *c && b.num_chars < TEXT_MAX_CHARS; ) {
+                b.chars[b.num_chars++] = utf8_decode(&c);
+            }
+            TextBlock* text = arena_alloc_elem(arena, TextBlock);
+            *text = b;
+            *out_text = text;
+        }
+        if ( str ) {
+            mlt_free(str, "Text");
+        }
+    }
+    return ok;
+}
+
 void
 milton_load(Milton* milton)
 {
@@ -108,9 +153,9 @@ milton_load(Milton* milton)
         READ(&milton_binary_version, sizeof(u32), 1, fd);
 
         if (ok) {
-            if ( milton_binary_version < MILTON_MINOR_VERSION ) {
+            if ( milton_binary_version < MILTON_FILE_VERSION_WITHOUT_TEXT ) {
                 if ( platform_dialog_yesno ("This file will be updated to the new version of Milton. Older versions won't be able to open it. Is this OK?", "File format change") ) {
-                    milton->persist->mlt_binary_version = MILTON_MINOR_VERSION;
+                    milton->persist->mlt_binary_version = MILTON_FILE_VERSION_WITHOUT_TEXT;
                     milton_log("Updating this file to latest mlt version.\n");
                 } else {
                     ok = false;
@@ -407,6 +452,18 @@ milton_load(Milton* milton)
           READ(&milton->grid_columns, sizeof(milton->grid_columns), 1, fd);
         }
 
+        // MLT 11
+        // Text layers
+        if ( milton_binary_version >= 11 ) {
+            for ( Layer* l = milton->canvas->root_layer; ok && l != NULL; l = l->next ) {
+                i32 has_text = 0;
+                READ(&has_text, sizeof(has_text), 1, fd);
+                if ( has_text ) {
+                    ok = read_text(&canvas->arena, &l->text, fd);
+                }
+            }
+        }
+
         err = fclose(fd);
         if ( err != 0 ) {
             ok = false;
@@ -481,6 +538,9 @@ struct LayerSnapshot
 
     Stroke* strokes;
     i64     num_strokes;
+
+    TextBlock text;
+    char*     text_utf8;  // NULL if the layer has no text.
 };
 
 struct CanvasSnapshot
@@ -515,6 +575,8 @@ milton_take_snapshot(Milton* milton)
     s->view = *milton->view;
     s->layer_guid = milton->canvas->layer_guid;
 
+    s->binary_version = min(s->binary_version, (u32)MILTON_FILE_VERSION_WITHOUT_TEXT);
+
     for ( Layer* l = milton->canvas->root_layer; l != NULL; l = l->next ) {
         LayerSnapshot* ls = push(&s->layers, LayerSnapshot{});
         ls->id = l->id;
@@ -524,6 +586,15 @@ milton_take_snapshot(Milton* milton)
 
         for ( LayerEffect* e = l->effects; e != NULL; e = e->next ) {
             push(&ls->effects, *e);
+        }
+
+        if ( l->text && l->text->num_chars > 0 ) {
+            ls->text = *l->text;
+            ls->text_utf8 = text_to_utf8(l->text->chars, l->text->num_chars);
+            if ( !ls->text_utf8 ) {
+                milton_die_gracefully("Milton ran out of memory :(");
+            }
+            s->binary_version = MILTON_MINOR_VERSION;
         }
 
         if ( l->strokes.count > 0 ) {
@@ -577,11 +648,39 @@ milton_free_snapshot(CanvasSnapshot* s)
         if ( l->strokes ) {
             mlt_free(l->strokes, "Snapshot");
         }
+        if ( l->text_utf8 ) {
+            mlt_free(l->text_utf8, "Text");
+        }
     }
     release(&s->layers);
     release(&s->button_colors);
     release(&s->history);
     mlt_free(s, "Snapshot");
+}
+
+static b32
+write_text(LayerSnapshot* layer, FILE* fd)
+{
+    i32 has_text = layer->text_utf8 != NULL;
+    b32 ok = write_data(&has_text, sizeof(has_text), 1, fd);
+    if ( ok && has_text ) {
+        TextBlock* b = &layer->text;
+        i32 font_len = (i32)strlen(b->style.font);
+        i32 text_len = (i32)strlen(layer->text_utf8);
+        ok = write_data(&b->position, sizeof(b->position), 1, fd) &&
+             write_data(&b->angle, sizeof(b->angle), 1, fd) &&
+             write_data(&b->width, sizeof(b->width), 1, fd) &&
+             write_data(&b->style.size, sizeof(b->style.size), 1, fd) &&
+             write_data(&b->style.flags, sizeof(b->style.flags), 1, fd) &&
+             write_data(&b->style.align, sizeof(b->style.align), 1, fd) &&
+             write_data(&b->style.line_spacing, sizeof(b->style.line_spacing), 1, fd) &&
+             write_data(&b->style.color, sizeof(b->style.color), 1, fd) &&
+             write_data(&font_len, sizeof(font_len), 1, fd) &&
+             write_data(b->style.font, 1, (size_t)font_len, fd) &&
+             write_data(&text_len, sizeof(text_len), 1, fd) &&
+             write_data(layer->text_utf8, 1, (size_t)text_len, fd);
+    }
+    return ok;
 }
 
 u64
@@ -776,9 +875,21 @@ milton_write_snapshot(MiltonPersist* persist, CanvasSnapshot* snapshot)
                                   }
 
                                   //
+                                  // Text layers
+                                  //
+
+                                  b32 could_write_text = true;
+
+                                  if ( milton_binary_version >= 11 ) {
+                                    for ( i64 i = 0; could_write_text && i < num_layers; ++i ) {
+                                      could_write_text = write_text(&snapshot->layers.data[i], fd);
+                                    }
+                                  }
+
+                                  //
                                   // Done.
                                   //
-                                  if ( could_write_grid_sizes ) {
+                                  if ( could_write_grid_sizes && could_write_text ) {
                                     could_write_milton_state = true;
                                   }
                                 }

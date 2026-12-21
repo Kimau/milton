@@ -942,6 +942,64 @@ test_text_layout(Milton* milton)
     EXPECT_TRUE( utf8_decode(&bad) == 'a' && utf8_decode(&bad) == 0xFFFD && utf8_decode(&bad) == 0xFFFD && *bad == 0 );
 }
 
+static u32
+test_file_version(PATH_CHAR* path)
+{
+    u32 header[2] = {};
+    FILE* fd = platform_fopen(path, TO_PATH_STR("rb"));
+    if ( fd ) {
+        fread(header, sizeof(u32), 2, fd);
+        fclose(fd);
+    }
+    return header[1];
+}
+
+void
+test_text_save_load(Milton* milton)
+{
+    PATH_CHAR* path = TO_PATH_STR("TEST_text.mlt");
+    PATH_CHAR* previous_path = milton->persist->mlt_file_path;
+
+    Layer* layer = test_new_canvas(milton);
+    milton->persist->mlt_file_path = path;
+    test_add_line(milton, layer, -20, 0, 20, 0, 5, k_red);
+    milton_save(milton);
+    EXPECT_TRUE( test_file_version(path) == 10 );
+
+    milton_new_layer(milton);
+    TextBlock b = test_text_block(milton, "Hello\n w\xc3\xb6rld \xf0\x9f\x98\x80", "Arial", 33.3, 250, 12, -7);
+    b.angle = 0.25f;
+    b.style.flags = TextFlags_BOLD|TextFlags_ITALIC;
+    b.style.align = TextAlign_CENTER;
+    b.style.line_spacing = 1.5f;
+    b.style.color = v4f{ 0.1f, 0.2f, 0.3f, 0.4f };
+    test_add_text(milton, layer->next, b);
+    milton_new_layer(milton);
+    test_add_line(milton, layer->next->next, -20, 0, 20, 0, 5, k_blue);
+    milton_save(milton);
+    EXPECT_TRUE( test_file_version(path) == 11 );
+
+    TextBlock expected = b;
+    expected.chars = (u32*)mlt_calloc((size_t)b.num_chars, sizeof(u32), "Text");
+    memcpy(expected.chars, b.chars, (size_t)b.num_chars*sizeof(u32));
+
+    milton_load(milton);
+    layer = milton->canvas->root_layer;
+    EXPECT_TRUE( layer::number_of_layers(layer) == 3 );
+    EXPECT_TRUE( layer->text == NULL && layer->next->next->text == NULL );
+    EXPECT_TRUE( layer->next->text && text_is_equal(layer->next->text, &expected) );
+    EXPECT_TRUE( layer::count_strokes(layer) == 2 );
+    EXPECT_TRUE( milton->canvas->history.count == 2 );
+
+    milton_set_working_layer(milton, layer->next);
+    milton_delete_working_layer(milton);
+    milton_save(milton);
+    EXPECT_TRUE( test_file_version(path) == 10 );
+
+    mlt_free(expected.chars, "Text");
+    milton->persist->mlt_file_path = previous_path;
+}
+
 void
 test_fonts()
 {
@@ -1038,6 +1096,7 @@ main()
         RUN_TEST( test_text_layout(milton) );
         RUN_TEST( test_fonts() );
         RUN_TEST( test_text_drawing(milton) );
+        RUN_TEST( test_text_save_load(milton) );
         RUN_TEST( test_svg_export(milton) );
         RUN_TEST( test_svg_scenes(milton) );
         RUN_TEST( test_async_save(milton) );

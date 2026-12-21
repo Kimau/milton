@@ -5,6 +5,9 @@
 
 #include "platform.h"
 
+// Canvases without text layers are saved with this version, so that older Miltons can open them.
+#define MILTON_FILE_VERSION_WITHOUT_TEXT 10
+
 struct Milton;
 struct CanvasSnapshot;
 struct MiltonSettings;
