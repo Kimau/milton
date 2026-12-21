@@ -1284,10 +1284,10 @@ gpu_clip_strokes_and_update(Arena* arena,
                                                 || screen_bounds.right  < bounds.left
                                                 || screen_bounds.bottom < bounds.top;
 
-                            i32 area = (bounds.right-bounds.left) * (bounds.bottom-bounds.top);
-                            // Area might be 0 if the stroke is smaller than
-                            // a pixel. We don't draw it in that case.
-                            if ( !stroke_outside && area!=0 ) {
+                            // Don't multiply the sides to get the area. It overflows for strokes made
+                            // when zoomed out, and they would disappear.
+                            b32 is_empty = bounds.right <= bounds.left || bounds.bottom <= bounds.top;
+                            if ( !stroke_outside && !is_empty ) {
                                 gpu_cook_stroke(arena, r, s);
                                 push(clip_array, *get_render_element(s->render_handle));
                             }
