@@ -54,6 +54,7 @@ struct PlatformState
     b32 is_pointer_down;
     b32 pointer_is_secondary;  // The last click was with the right mouse button, which uses the secondary color.
     b32 is_middle_button_down;
+    b32 is_brush_key_down;
 
     b32 is_panning;
     b32 was_panning;

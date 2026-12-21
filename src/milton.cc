@@ -453,6 +453,26 @@ milton_render_scale(Milton* milton)
     return milton_render_scale_with_interpolation(milton, interp);
 }
 
+static b32
+brush_line_enabled(Milton* milton)
+{
+    return milton->platform->is_brush_key_down
+           && milton->has_last_lift
+           && milton->current_mode == MiltonMode::PEN;
+}
+
+static void
+brush_line_start(Milton* milton, v2l end)
+{
+    Stroke* ws = &milton->working_stroke;
+    ws->brush    = milton_get_brush(milton);
+    ws->layer_id = milton->view->working_layer_id;
+    ws->points[0] = milton->last_lift;
+    ws->points[1] = end;
+    ws->pressures[0] = ws->pressures[1] = 1.0f;
+    ws->num_points = 2;
+}
+
 static void
 milton_stroke_input(Milton* milton, MiltonInput const* input)
 {
@@ -468,6 +488,10 @@ milton_stroke_input(Milton* milton, MiltonInput const* input)
 
     if ((milton->flags & MiltonStateFlags_BRUSH_SMOOTHING) && ws->num_points == 0) {
         clear_smooth_filter(milton->smooth_filter, input->points[0]);
+    }
+
+    if ( ws->num_points == 0 && brush_line_enabled(milton) ) {
+        brush_line_start(milton, raster_to_canvas(milton->view, input->points[0]));
     }
 
     //milton_log("Stroke input with %d packets\n", input->input_count);
@@ -835,6 +859,8 @@ void
 milton_reset_canvas(Milton* milton)
 {
     CanvasState* canvas = milton->canvas;
+
+    milton->has_last_lift = false;
 
     gpu_free_strokes(milton->renderer, milton->canvas);
     milton->persist->mlt_binary_version = MILTON_MINOR_VERSION;
@@ -1868,6 +1894,11 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                 mlt_assert(new_stroke.num_points <= STROKE_MAX_POINTS);
                 auto* stroke = layer::layer_push_stroke(milton->canvas->working_layer, new_stroke);
 
+                if ( milton->current_mode == MiltonMode::PEN ) {
+                    milton->last_lift = new_stroke.points[new_stroke.num_points - 1];
+                    milton->has_last_lift = true;
+                }
+
                 // Invalidate working stroke render element
 
                 HistoryElement h = { HistoryElement_STROKE_ADD, milton->canvas->working_layer->id };
@@ -2054,6 +2085,28 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     milton->render_settings.do_full_redraw = true;
 #endif
 
+    // The line preview is a working stroke that lasts for one frame.
+    b32 preview_line = brush_line_enabled(milton)
+                       && !is_user_drawing(milton)
+                       && !milton->gui->owns_user_input
+                       && !gui_point_hovers(milton->gui, milton->platform->pointer)
+                       && !(input->flags & (MiltonInputFlags_PANNING | MiltonInputFlags_IMGUI_GRABBED_INPUT))
+                       && (milton->canvas->working_layer->flags & LayerFlags_VISIBLE);
+    if ( preview_line ) {
+        Stroke* ws = &milton->working_stroke;
+        ws->flags &= ~StrokeFlag_ERASER;
+        brush_line_start(milton, raster_to_canvas(milton->view, v2i_to_v2l(milton->platform->pointer)));
+
+        // Redraw what the previous preview covered.
+        Rect bounds = bounding_box_for_stroke(ws);
+        ws->bounding_rect = milton->line_preview_visible ? rect_union(bounds, milton->line_preview_bounds) : bounds;
+        milton->line_preview_bounds = bounds;
+    }
+    else if ( milton->line_preview_visible ) {
+        milton->render_settings.do_full_redraw = true;
+    }
+    milton->line_preview_visible = preview_line;
+
     b32 has_working_stroke = milton->working_stroke.num_points > 0;
 
     if (has_working_stroke) {
@@ -2120,6 +2173,10 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     PROFILE_GRAPH_END(clipping);
 
     gpu_render(milton->renderer, view_x, view_y, view_width, view_height);
+
+    if ( preview_line ) {
+        reset_working_stroke(milton);
+    }
 
     ARENA_VALIDATE(&milton->root_arena);
 }

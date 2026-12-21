@@ -66,6 +66,19 @@ get_active_modifiers()
     return active_modifiers;
 }
 
+static b32
+is_binding_held(Milton* milton, BindableAction action)
+{
+    Binding* b = &milton->settings->bindings.bindings[action];
+    b32 is_f_key = b->bound_key <= Binding::F1 && b->bound_key >= Binding::F12;
+    SDL_Scancode scancode = is_f_key ? (SDL_Scancode)(SDL_SCANCODE_F1 + (Binding::F1 - b->bound_key))
+                                     : SDL_GetScancodeFromKey(b->bound_key);
+
+    return SDL_GetKeyboardState(NULL)[scancode]
+           && get_active_modifiers() == b->modifiers
+           && !ImGui::GetIO().WantCaptureKeyboard;
+}
+
 // The release binding of a drag doesn't trigger when another modifier is down, or when ImGui has
 // the keyboard. Drags hold the mouse cursor in place, so make sure they always end.
 static void
@@ -843,6 +856,8 @@ milton_main(bool is_fullscreen, char* file_to_open)
         MiltonInput milton_input = sdl_event_loop(milton, &platform);
 
         stop_drag_if_modifier_released(milton);
+
+        platform.is_brush_key_down = is_binding_held(milton, Action_MODE_PEN);
 
         // Handle pen orientation to switch to eraser or pen.
         if ( EasyTab != NULL && EasyTab->PenInProximity ) {

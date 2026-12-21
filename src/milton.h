@@ -205,6 +205,12 @@ struct Milton
     i32         brush_sizes[BrushEnum_COUNT];  // In screen pixels
 
     Stroke      working_stroke;
+
+    // Holding the brush key draws a line from where the last brush stroke ended.
+    b32         has_last_lift;
+    v2l         last_lift;
+    b32         line_preview_visible;
+    Rect        line_preview_bounds;
     // ----  // gui->picker.info also stored
 
     // Read only
