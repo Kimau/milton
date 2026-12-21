@@ -102,6 +102,7 @@ eyedropper_init(Milton* milton)
     i32 h = milton->view->screen_size.h;
 
     Eyedropper* e = milton->eyedropper;
+    e->original_hsv = picker_get_primary_hsv(&milton->gui->picker);
     if (!e->buffer)
     {
         e->buffer = (u8*)mlt_calloc(w*h*bpp, 1, "Bitmap");
@@ -136,6 +137,13 @@ milton_get_brush(Milton const* milton)
 
     Brush brush = milton->brushes[brush_enum];
 
+    // milton->brushes always have the primary color.
+    if ( milton->platform->pointer_is_secondary
+         && (brush_enum == BrushEnum_PEN || brush_enum == BrushEnum_PRIMITIVE) ) {
+        v3f rgb = hsv_to_rgb(picker_get_secondary_hsv(&milton->gui->picker));
+        brush.color = to_premultiplied(rgb, brush.alpha);
+    }
+
     return brush;
 }
 
@@ -163,6 +171,21 @@ mode_is_for_drawing(MiltonMode mode)
             mode == MiltonMode::DRAG_ZOOM ||
             mode_is_for_primitives(mode);
     return result;
+}
+
+void
+milton_swap_colors(Milton* milton)
+{
+    MiltonGui* gui = milton->gui;
+    // Don't change the color of a stroke, or the color being edited, half way through.
+    if ( !is_user_drawing(milton)
+         && !gui->owns_user_input
+         && !gui->picker.editing_secondary
+         && milton->current_mode != MiltonMode::EYEDROPPER ) {
+        picker_swap_colors(&gui->picker);
+        milton_update_brushes(milton);
+        gpu_update_picker(milton->renderer, &gui->picker);
+    }
 }
 
 static size_t
@@ -1627,7 +1650,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
     if ( current_mode_is_for_drawing(milton) &&
         (input->input_count > 0 || end_stroke) ) {
         if ( !is_user_drawing(milton)
-             && gui_consume_input(milton->gui, input) ) {
+             && gui_consume_input(milton->gui, input, milton->platform->pointer_is_secondary) ) {
             milton_update_brushes(milton);
             gpu_update_picker(milton->renderer, &milton->gui->picker);
         }
@@ -1684,6 +1707,12 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
                          point);
         gpu_update_picker(milton->renderer, &milton->gui->picker);
         if( input->flags & MiltonInputFlags_CLICKUP ) {
+            if ( milton->platform->pointer_is_secondary ) {
+                ColorPicker* picker = &milton->gui->picker;
+                picker->secondary_hsv = picker->data.hsv;
+                picker_set_hsv(picker, milton->eyedropper->original_hsv);
+                gpu_update_picker(milton->renderer, picker);
+            }
             milton_update_brushes(milton);
             milton_leave_mode(milton);
         }
@@ -1704,15 +1733,22 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
 
     // ---- End stroke
     if ( end_stroke ) {
+        if ( picker_stop_editing_secondary(&milton->gui->picker) ) {
+            milton_update_brushes(milton);
+            gpu_update_picker(milton->renderer, &milton->gui->picker);
+        }
         if ( milton->gui->owns_user_input ) {
             gui_deactivate(milton->gui);
             brush_outline_should_draw = false;
         } else {
             if ( milton->working_stroke.num_points > 0 ) {
-                // We used the selected color to draw something. Push.
+                // We used one of the selected colors to draw something. Push.
+                ColorPicker* picker = &milton->gui->picker;
+                v3f used_hsv = milton->platform->pointer_is_secondary ? picker_get_secondary_hsv(picker)
+                                                                      : picker_get_primary_hsv(picker);
                 if (  (milton->current_mode == MiltonMode::PEN ||
                        mode_is_for_primitives(milton->current_mode))
-                     && gui_mark_color_used(milton->gui) ) {
+                     && gui_mark_color_used(milton->gui, hsv_to_rgb(used_hsv)) ) {
                     // Tell the renderer to update the picker
                     gpu_update_picker(milton->renderer, &milton->gui->picker);
                 }

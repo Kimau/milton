@@ -246,6 +246,20 @@ panning_update(PlatformState* platform)
     }
 }
 
+// Left and right can both paint. The one that was pressed first wins until it is released.
+static b32
+is_other_paint_button_held(PlatformState* platform, u8 button)
+{
+    b32 result = false;
+    b32 is_pen = EasyTab != NULL && EasyTab->PenInProximity;
+    if ( platform->is_pointer_down && !is_pen
+         && (button == SDL_BUTTON_LEFT || button == SDL_BUTTON_RIGHT) ) {
+        int painting = platform->pointer_is_secondary ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
+        result = button != painting && (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON(painting));
+    }
+    return result;
+}
+
 MiltonInput
 sdl_event_loop(Milton* milton, PlatformState* platform)
 {
@@ -305,6 +319,7 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
 
                     if ( taking_pen_input ) {
                         platform->is_pointer_down = true;
+                        platform->pointer_is_secondary = false;
 
                         for ( int pi = 0; pi < EasyTab->NumPackets; ++pi ) {
                             v2l point = { EasyTab->PosX[pi], EasyTab->PosY[pi] };
@@ -346,10 +361,24 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
                     break;
                 }
 
-                if (   (event.button.button == SDL_BUTTON_LEFT && ( EasyTab == NULL || !EasyTab->PenInProximity))
-                     || event.button.button == SDL_BUTTON_MIDDLE
-                     // Ignoring right click events for now
-                     /*|| event.button.button == SDL_BUTTON_RIGHT*/ ) {
+                if ( is_other_paint_button_held(platform, event.button.button) ) {
+                    break;
+                }
+
+                b32 is_pen = EasyTab != NULL && EasyTab->PenInProximity;
+                b32 is_left = event.button.button == SDL_BUTTON_LEFT && !is_pen;
+                // The right button is only for things that have a color. Pen buttons and long
+                // touches also send right clicks. Ignore those.
+                b32 is_right = event.button.button == SDL_BUTTON_RIGHT && !is_pen
+                               && event.button.which != SDL_TOUCH_MOUSEID
+                               && (current_mode_is_for_drawing(milton)
+                                   || milton->current_mode == MiltonMode::EYEDROPPER);
+
+                if ( is_left || is_right ) {
+                    platform->pointer_is_secondary = is_right;
+                }
+
+                if ( is_left || is_right || event.button.button == SDL_BUTTON_MIDDLE ) {
 
                     if ( ImGui::GetIO().WantCaptureMouse ) {
                         platform->force_next_frame = true;
@@ -380,6 +409,9 @@ sdl_event_loop(Milton* milton, PlatformState* platform)
             } break;
             case SDL_MOUSEBUTTONUP: {
                 if ( event.button.windowID != platform->window_id ) {
+                    break;
+                }
+                if ( is_other_paint_button_held(platform, event.button.button) ) {
                     break;
                 }
                 if ( event.button.button == SDL_BUTTON_LEFT
@@ -724,6 +756,10 @@ milton_main(bool is_fullscreen, char* file_to_open)
 
     milton_init(milton, platform.width, platform.height, platform.ui_scale, (PATH_CHAR*)file_to_open_);
     milton->platform = &platform;
+    if ( prefs.has_secondary_color ) {
+        milton->gui->picker.secondary_hsv = prefs.secondary_hsv;
+    }
+    gpu_update_picker(milton->renderer, &milton->gui->picker);
     milton->gui->menu_visible = true;
     if ( is_fullscreen ) {
         milton->gui->menu_visible = false;
@@ -1014,6 +1050,9 @@ milton_main(bool is_fullscreen, char* file_to_open)
     }
 
     platform_deinit(&platform);
+
+    prefs.has_secondary_color = true;
+    prefs.secondary_hsv = picker_get_secondary_hsv(&milton->gui->picker);
 
     arena_free(&milton->root_arena);
 

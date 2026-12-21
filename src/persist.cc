@@ -584,7 +584,7 @@ milton_save(Milton* milton)
                 if ( could_write_layer_contents ) {
                     b32 could_write_picker = true;
                     if ( milton_binary_version >= 5 ) {
-                        v3f rgb = gui_get_picker_rgb(milton->gui);
+                        v3f rgb = hsv_to_rgb(picker_get_primary_hsv(&milton->gui->picker));
                         could_write_picker = write_data(&rgb, sizeof(rgb), 1, fd);
                     }
                     else {
@@ -914,6 +914,41 @@ platform_settings_save(PlatformSettings* prefs)
     }
 }
 
+// Reads settings from before the last `num_missing` key actions existed (Action_SWAP_COLORS).
+// They moved the bindings that come after them.
+static b32
+read_settings_with_missing_actions(MiltonSettings* settings, FILE* fd, int num_missing)
+{
+    const int first_missing = Action_SWAP_COLORS + 1 - num_missing;
+    const int num_old_bindings = Action_COUNT_WITH_RELEASE - num_missing;
+    MiltonSettings old = {};
+
+    b32 ok = fread(&old, sizeof(old) - num_missing*sizeof(Binding), 1, fd) == 1;
+    if ( ok ) {
+        settings->background_color = old.background_color;
+        settings->peek_out_increment = old.peek_out_increment;
+
+        // The missing actions get their default keys.
+        Binding* bindings = settings->bindings.bindings;
+        set_default_bindings(&settings->bindings);
+
+        for ( int i = 0; i < num_old_bindings; ++i ) {
+            Binding b = old.bindings.bindings[i];
+            if ( b.action >= first_missing ) {
+                b.action = (BindableAction)(b.action + num_missing);
+            }
+            for ( int m = first_missing; m <= Action_SWAP_COLORS; ++m ) {
+                if ( b.action != Action_NONE
+                     && b.bound_key == bindings[m].bound_key && b.modifiers == bindings[m].modifiers ) {
+                    bindings[m].bound_key = Binding::UNBOUND;  // The user is using this key for something else.
+                }
+            }
+            bindings[i < first_missing ? i : i + num_missing] = b;
+        }
+    }
+    return ok;
+}
+
 b32
 milton_settings_load(MiltonSettings* settings)
 {
@@ -926,7 +961,10 @@ milton_settings_load(MiltonSettings* settings)
     if ( fd ) {
         u16 struct_size = 0;
         if ( fread(&struct_size, sizeof(u16), 1, fd) ) {
-            if (struct_size <= sizeof(*settings)) {
+            if (struct_size == sizeof(*settings) - sizeof(Binding)) {
+                ok = read_settings_with_missing_actions(settings, fd, 1);
+            }
+            else if (struct_size <= sizeof(*settings)) {
                 if ( fread(settings, sizeof(*settings), 1, fd) ) {
                     ok = true;
                 }

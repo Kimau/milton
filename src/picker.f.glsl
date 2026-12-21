@@ -8,6 +8,7 @@ uniform vec2 u_pointb;
 uniform vec2 u_pointc;
 
 uniform vec3 u_color;
+uniform vec3 u_secondary_color;
 uniform float u_angle;
 
 uniform vec2 u_triangle_point;
@@ -128,12 +129,24 @@ main()
     vec2 preview_center = vec2(0.75,-0.75);
     const float preview_radius = 0.23;
 
+    // The secondary color is a smaller circle in the corner below.
+    vec2 secondary_center = vec2(0.8,0.8);
+    const float secondary_radius = 0.17;
+    float dist_to_secondary = distance(secondary_center, v_norm);
+
     float dist_to_preview = distance(preview_center, v_norm);
     if ( dist_to_preview < preview_radius ) {
         color = vec4(0,0,0,1);
         const float epsilon = 0.02;
         if ( dist_to_preview < preview_radius - epsilon ) {
             color = vec4(u_color, 1);
+        }
+    }
+    else if ( dist_to_secondary < secondary_radius ) {
+        color = vec4(0,0,0,1);
+        const float epsilon = 0.02;
+        if ( dist_to_secondary < secondary_radius - epsilon ) {
+            color = vec4(u_secondary_color, 1);
         }
     }
     // else if ( dist < radius + half_width ) {

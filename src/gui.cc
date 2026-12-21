@@ -1201,6 +1201,45 @@ gui_picker_from_rgb(ColorPicker* picker, v3f rgb)
     picker_update_points(picker, angle);
 }
 
+// hsv.h is in degrees, like in PickerData.
+void
+picker_set_hsv(ColorPicker* picker, v3f hsv)
+{
+    picker_update_points(picker, hsv.h * kPi / 180.0f);
+    picker->data.hsv = hsv;
+}
+
+v3f
+picker_get_primary_hsv(ColorPicker const* picker)
+{
+    return picker->editing_secondary ? picker->secondary_hsv : picker->data.hsv;
+}
+
+v3f
+picker_get_secondary_hsv(ColorPicker const* picker)
+{
+    return picker->editing_secondary ? picker->data.hsv : picker->secondary_hsv;
+}
+
+void
+picker_swap_colors(ColorPicker* picker)
+{
+    v3f hsv = picker->data.hsv;
+    picker_set_hsv(picker, picker->secondary_hsv);
+    picker->secondary_hsv = hsv;
+}
+
+b32
+picker_stop_editing_secondary(ColorPicker* picker)
+{
+    b32 changed = picker->editing_secondary;
+    if ( changed ) {
+        picker_swap_colors(picker);
+        picker->editing_secondary = false;
+    }
+    return changed;
+}
+
 static void
 update_button_bounds(ColorPicker* picker, f32 ui_scale)
 {
@@ -1467,12 +1506,16 @@ gui_get_picker_rgb(MiltonGui* gui)
 
 // Returns true if the Picker consumed input. False if the GUI wasn't affected
 b32
-gui_consume_input(MiltonGui* gui, MiltonInput const* input)
+gui_consume_input(MiltonGui* gui, MiltonInput const* input, b32 is_secondary)
 {
     b32 accepts = false;
     v2i point = VEC2I(input->points[0]);
     if ( gui->visible ) {
         accepts = gui_point_hovers(gui, point);
+        if ( accepts && is_secondary && !gui->picker.editing_secondary ) {
+            picker_swap_colors(&gui->picker);
+            gui->picker.editing_secondary = true;
+        }
         if ( !picker_is_active(&gui->picker) &&
              !gui->did_hit_button &&
              picker_hit_history_buttons(&gui->picker, gui->scale, point) ) {
@@ -1525,6 +1568,7 @@ gui_init(Arena* root_arena, MiltonGui* gui, f32 ui_scale)
     gui->original_settings = arena_alloc_elem(root_arena, MiltonSettings);
 
     picker_init(&gui->picker);
+    gui->picker.secondary_hsv = v3f{ 0.0f, 0.0f, 1.0f };  // White
 
     i32 num_buttons = NUM_BUTTONS;
     auto* cur_button = gui->picker.color_buttons;
@@ -1544,20 +1588,19 @@ gui_init(Arena* root_arena, MiltonGui* gui, f32 ui_scale)
 // When a selected color is used in a stroke, call this to update the color
 // button list.
 b32
-gui_mark_color_used(MiltonGui* gui)
+gui_mark_color_used(MiltonGui* gui, v3f color)
 {
     b32 changed = false;
     ColorButton* start = gui->picker.color_buttons;
-    v3f picker_color  = hsv_to_rgb(gui->picker.data.hsv);
     // Search for a color that is already in the list
     ColorButton* button = start;
     while ( button ) {
         if ( button->rgba.a != 0 ) {
             v3f diff =
             {
-                fabsf(button->rgba.r - picker_color.r),
-                fabsf(button->rgba.g - picker_color.g),
-                fabsf(button->rgba.b - picker_color.b),
+                fabsf(button->rgba.r - color.r),
+                fabsf(button->rgba.g - color.g),
+                fabsf(button->rgba.b - color.b),
             };
             float epsilon = 0.000001f;
             if ( diff.r < epsilon && diff.g < epsilon && diff.b < epsilon ) {
@@ -1575,7 +1618,7 @@ gui_mark_color_used(MiltonGui* gui)
     // If not found, add to list.
     if ( !changed ) {
         changed = true;
-        v4f button_color = color_rgb_to_rgba(picker_color,1);
+        v4f button_color = color_rgb_to_rgba(color,1);
         // Pass data to the next one.
         while ( button ) {
             v4f tmp_color = button->rgba;

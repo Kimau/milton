@@ -263,7 +263,8 @@ gpu_update_picker(RenderBackend* r, ColorPicker* picker)
     gl::set_uniform_f(r->picker_program, "u_angle", picker->data.hsv.h);
 
     v3f hsv = picker->data.hsv;
-    gl::set_uniform_vec3(r->picker_program, "u_color", 1, hsv_to_rgb(hsv).d);
+    gl::set_uniform_vec3(r->picker_program, "u_color", 1, hsv_to_rgb(picker_get_primary_hsv(picker)).d);
+    gl::set_uniform_vec3(r->picker_program, "u_secondary_color", 1, hsv_to_rgb(picker_get_secondary_hsv(picker)).d);
 
     // Point within triangle
     {

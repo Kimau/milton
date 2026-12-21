@@ -52,6 +52,7 @@ struct PlatformState
 
     b32 is_space_down;
     b32 is_pointer_down;
+    b32 pointer_is_secondary;  // The last click was with the right mouse button, which uses the secondary color.
     b32 is_middle_button_down;
 
     b32 is_panning;
@@ -167,6 +168,9 @@ struct PlatformSettings
     i32 layer_window_top;
     i32 layer_window_width;
     i32 layer_window_height;
+
+    b32 has_secondary_color;
+    v3f secondary_hsv;
 };
 
 // Defined in platform_windows.cc
