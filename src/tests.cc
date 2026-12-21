@@ -1284,6 +1284,95 @@ test_text_undo(Milton* milton)
     milton_enter_mode(milton, MiltonMode::PEN);
 }
 
+static TextBlock
+test_screen_text(Milton* milton, const char* str, const char* font, f64 size, f64 x, f64 y, f64 width)
+{
+    TextBlock b = test_text_block(milton, str, font, size, width, 0, 0);
+    b.position = raster_to_canvas_exact(milton->view, v2d{ x, y });
+    b.angle = milton->view->angle;
+    b.width = width*milton->view->scale;
+    b.style.size = size*milton->view->scale;
+    return b;
+}
+
+void
+test_svg_text(Milton* milton)
+{
+    DArray<char> svg = {};
+    SvgExportStats stats = {};
+    SvgExportOptions options = {};
+
+    Layer* layer = test_new_canvas(milton);
+    test_set_view(milton, 1500, 0.5f);
+    TextBlock b = test_screen_text(milton, "A <b> & \"c\" wraps here\n\nend", "Don't & Do", 20, 100, 100, 120);
+    b.style.flags = TextFlags_BOLD|TextFlags_ITALIC;
+    b.style.align = TextAlign_CENTER;
+    b.style.color = v4f{ 1, 0.5f, 0, 0.25f };
+    test_add_text(milton, layer, b);
+    TextLayout layout = {};
+    text_layout(&b, &layout);
+
+    EXPECT_TRUE( svg_build(milton, options, &svg, &stats) );
+    EXPECT_TRUE( stats.num_texts == 1 && stats.num_strokes == 0 );
+    EXPECT_TRUE( count_matches(&svg, "<text ") == 1 && count_matches(&svg, "<path") == 0 );
+    EXPECT_TRUE( count_matches(&svg, "sodipodi:role=\"line\"") == layout.lines.count );
+    EXPECT_TRUE( count_matches(&svg, "font-family=\"'Don\\&apos;t &amp; Do', sans-serif\"") == 1
+                 || count_matches(&svg, "font-family=\"'Don\\'t &amp; Do', sans-serif\"") == 1 );
+    EXPECT_TRUE( count_matches(&svg, "font-size=\"20\"") == 1 );
+    EXPECT_TRUE( count_matches(&svg, "font-weight=\"bold\" font-style=\"italic\" text-anchor=\"middle\"") == 1 );
+    EXPECT_TRUE( count_matches(&svg, "x=\"60\"") == layout.lines.count );
+    EXPECT_TRUE( count_matches(&svg, "fill=\"#ff8000\" fill-opacity=\".25\"") == 1 );
+    EXPECT_TRUE( count_matches(&svg, "A &lt;b&gt; &amp;") + count_matches(&svg, "A &lt;b> &amp;") == 1 );
+    EXPECT_TRUE( count_matches(&svg, "rotate(") == 0 );
+
+    reset(&svg);
+    options.text_as_outlines = true;
+    EXPECT_TRUE( svg_build(milton, options, &svg, &stats) );
+    EXPECT_TRUE( count_matches(&svg, "<text") == 0 && count_matches(&svg, "<path") == 1 );
+    EXPECT_TRUE( count_matches(&svg, "sodipodi") == 0 );
+
+    b.style.color.a = 0;
+    test_add_text(milton, layer, b);
+    EXPECT_TRUE( !svg_build(milton, options, &svg, &stats) );
+    text_layout_free(&layout);
+
+    layer = test_new_canvas(milton);
+    test_set_view(milton, 1500, 0.5f);
+    for ( int i = 0; i < 2; ++i ) {
+        v2l p = raster_to_canvas_exact(milton->view, i ? v2d{ 795, 595 } : v2d{ 5, 5 });
+        f64 x = p.x/1024.0;
+        f64 y = p.y/1024.0;
+        test_add_line(milton, layer, x, y, x, y, 4.99*1500/1024, k_red);
+    }
+    const char* fonts[] = { "Carlito", "Arial", "Georgia", "Times New Roman", "Consolas", "Segoe UI" };
+    for ( int i = 0; i < 6; ++i ) {
+        b = test_screen_text(milton, "AVATAR Tomorrow, the quick brown fox: ffi fl \xc3\xa9\xc3\xb1 jumps  over. Yes!",
+                             fonts[i], 14 + 3*i, 40 + (i%3)*250, 40 + (i/3)*190, 220);
+        b.style.align = i%3;
+        b.style.flags = i%4;
+        b.style.line_spacing = i == 4 ? 1.5f : 1.0f;
+        milton_new_layer(milton);
+        test_add_text(milton, milton->canvas->working_layer, b);
+    }
+    b = test_screen_text(milton, "Rotated, see-through and big", "Georgia", 48, 120, 470, 560);
+    b.angle -= 0.15f;
+    b.style.color = v4f{ 0.8f, 0, 0.2f, 0.5f };
+    milton_new_layer(milton);
+    test_add_text(milton, milton->canvas->working_layer, b);
+
+    TestImage image = {};
+    EXPECT_TRUE( test_render_all(milton, &image, 1) );
+    stbi_write_png("TEST_text_scene.png", image.w, image.h, 4, image.pixels, 0);
+    mlt_free(image.pixels, "Bitmap");
+    for ( int i = 0; i < 2; ++i ) {
+        options.text_as_outlines = i;
+        options.background = true;
+        EXPECT_TRUE( svg_export_to_file(milton, options, i ? TO_PATH_STR("TEST_text_scene_outlines.svg")
+                                                           : TO_PATH_STR("TEST_text_scene_text.svg")) );
+    }
+    release(&svg);
+}
+
 void
 test_settings_conversion()
 {
@@ -1486,6 +1575,7 @@ main()
         RUN_TEST( test_text_undo(milton) );
         RUN_TEST( test_svg_export(milton) );
         RUN_TEST( test_svg_scenes(milton) );
+        RUN_TEST( test_svg_text(milton) );
         RUN_TEST( test_async_save(milton) );
         SDL_UnlockMutex(milton->canvas_mutex);
         milton_kill_save_thread(milton);

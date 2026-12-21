@@ -106,6 +106,7 @@ enum Texts
     TXT_svg_order_drawing,
     TXT_svg_order_islands,
     TXT_svg_include_background,
+    TXT_svg_text_as_outlines,
     TXT_export,
     TXT_text,
     TXT_font,

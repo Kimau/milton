@@ -18,12 +18,14 @@ struct SvgExportOptions
 {
     int order;
     b32 background;
+    b32 text_as_outlines;
 };
 
 struct SvgExportStats
 {
     i64 num_strokes;
     i64 num_elements;
+    i64 num_texts;
 };
 
 b32 svg_build(Milton* milton, SvgExportOptions options, DArray<char>* out, SvgExportStats* out_stats);

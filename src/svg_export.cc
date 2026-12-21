@@ -7,6 +7,7 @@
 #include "milton.h"
 #include "persist.h"
 #include "platform.h"
+#include "text.h"
 
 #define SVG_OPACITY_STEPS   16
 #define SVG_CELL_LEVELS     64
@@ -1120,6 +1121,7 @@ struct SvgExporter
     f64 cos_angle;
     f64 sin_angle;
     v2l origin;
+    b32 has_origin;
 
     DArray<SvgPoint>    points;
     DArray<SvgStroke>   strokes;
@@ -1134,6 +1136,7 @@ struct SvgExporter
 
     i32 num_shared_paths;
     i64 num_elements;
+    i64 num_texts;
 };
 
 static i64
@@ -2018,8 +2021,207 @@ write_item(SvgExporter* ex, SvgText* out, SvgText* defs, SvgItem* item)
     text_append(out, "\n");
 }
 
+static SvgPoint
+canvas_to_svg(SvgExporter* ex, v2l p)
+{
+    f64 dx = (f64)(p.x - ex->origin.x) / ex->scale;
+    f64 dy = (f64)(p.y - ex->origin.y) / ex->scale;
+    return { dx*ex->cos_angle + dy*ex->sin_angle, dy*ex->cos_angle - dx*ex->sin_angle };
+}
+
+static SvgBounds
+text_svg_bounds(SvgExporter* ex, TextBlock* text)
+{
+    SvgBounds bounds = bounds_empty();
+    SvgPoint position = canvas_to_svg(ex, text->position);
+    const f64 angle = (f64)text->angle - atan2(ex->sin_angle, ex->cos_angle);
+    const f64 c = cos(angle);
+    const f64 s = sin(angle);
+
+    auto add_box = [&](f64 left, f64 top, f64 right, f64 bottom) {
+        SvgPoint corners[4];
+        for ( int i = 0; i < 4; ++i ) {
+            f64 x = ((i & 1) ? right : left) / ex->scale;
+            f64 y = ((i & 2) ? bottom : top) / ex->scale;
+            corners[i] = { position.x + x*c - y*s, position.y + x*s + y*c };
+        }
+        bounds = bounds_union(bounds, bounds_for_points(corners, 4));
+    };
+
+    TextLayout layout = {};
+    text_layout(text, &layout);
+    const f64 unit = layout.font->unit * text->style.size;
+    for ( i64 li = 0; li < layout.lines.count; ++li ) {
+        TextLine* line = &layout.lines.data[li];
+        if ( line->first == line->end ) {
+            continue;
+        }
+        add_box(line->x, line->baseline - layout.ascent, line->x + line->width, line->baseline + layout.descent);
+        for ( i32 i = line->first; i < line->end; ++i ) {
+            int x0, y0, x1, y1;
+            int glyph = stbtt_FindGlyphIndex(&layout.font->info, (int)text->chars[i]);
+            if ( stbtt_GetGlyphBox(&layout.font->info, glyph, &x0, &y0, &x1, &y1) ) {
+                f64 x = layout.char_x.data[i];
+                add_box(x + x0*unit, line->baseline - y1*unit, x + x1*unit, line->baseline - y0*unit);
+            }
+        }
+    }
+    text_layout_free(&layout);
+    return bounds;
+}
+
 static void
-write_layer(SvgExporter* ex, SvgText* out, SvgText* defs, int layer_i)
+write_font_family(SvgText* out, const char* font)
+{
+    text_append(out, " font-family=\"");
+    if ( strcmp(font, TEXT_BUNDLED_FONT) == 0 ) {
+        text_append(out, "Carlito, Calibri, sans-serif");
+    }
+    else {
+        char quoted[2*TEXT_MAX_FONT_NAME + 1] = {};
+        int n = 0;
+        for ( const char* c = font; *c; ++c ) {
+            if ( *c == '\'' || *c == '\\' ) {
+                quoted[n++] = '\\';
+            }
+            quoted[n++] = *c;
+        }
+        text_append(out, "'");
+        write_escaped(out, quoted);
+        text_append(out, "', sans-serif");
+    }
+    text_append(out, "\"");
+}
+
+static void
+write_text_outlines(SvgExporter* ex, SvgText* out, TextBlock* text, TextLayout* layout, int decimals)
+{
+    const f64 unit = layout->font->unit * text->style.size / ex->scale;
+
+    text_append(out, " d=\"");
+    for ( i64 li = 0; li < layout->lines.count; ++li ) {
+        TextLine* line = &layout->lines.data[li];
+        for ( i32 i = line->first; i < line->end; ++i ) {
+            const f64 left = layout->char_x.data[i] / ex->scale;
+            const f64 baseline = line->baseline / ex->scale;
+            auto add_point = [&](const char* command, int x, int y) {
+                text_append(out, command);
+                text_append_number(out, left + x*unit, decimals);
+                text_append(out, " ");
+                text_append_number(out, baseline - y*unit, decimals);
+            };
+
+            stbtt_vertex* vertices = NULL;
+            int glyph = stbtt_FindGlyphIndex(&layout->font->info, (int)text->chars[i]);
+            int num_vertices = stbtt_GetGlyphShape(&layout->font->info, glyph, &vertices);
+            for ( int k = 0; k < num_vertices; ++k ) {
+                stbtt_vertex* v = &vertices[k];
+                switch ( v->type ) {
+                    case STBTT_vmove: {
+                        add_point(k > 0 ? "ZM" : "M", v->x, v->y);
+                    } break;
+                    case STBTT_vline: {
+                        add_point("L", v->x, v->y);
+                    } break;
+                    case STBTT_vcurve: {
+                        add_point("Q", v->cx, v->cy);
+                        add_point(" ", v->x, v->y);
+                    } break;
+                    case STBTT_vcubic: {
+                        add_point("C", v->cx, v->cy);
+                        add_point(" ", v->cx1, v->cy1);
+                        add_point(" ", v->x, v->y);
+                    } break;
+                }
+            }
+            if ( num_vertices > 0 ) {
+                text_append(out, "Z");
+            }
+            if ( vertices ) {
+                stbtt_FreeShape(&layout->font->info, vertices);
+            }
+        }
+    }
+    text_append(out, "\"/>\n");
+}
+
+static void
+write_text(SvgExporter* ex, SvgText* out, TextBlock* text, b32 as_outlines)
+{
+    TextStyle* style = &text->style;
+    TextLayout layout = {};
+    text_layout(text, &layout);
+
+    const f64 size = style->size / ex->scale;
+    const int decimals = decimals_for_tolerance(size/2000);
+    SvgPoint position = canvas_to_svg(ex, text->position);
+    f64 angle = ((f64)text->angle - atan2(ex->sin_angle, ex->cos_angle)) * 180/3.14159265358979323846;
+    angle -= 360*round(angle/360);
+
+    text_append(out, as_outlines ? "<path" : "<text");
+    text_append(out, " transform=\"translate(");
+    text_append_number(out, position.x, decimals);
+    text_append(out, " ");
+    text_append_number(out, position.y, decimals);
+    text_append(out, ")");
+    if ( fabs(angle) > 0.0005 ) {
+        text_append(out, " rotate(");
+        text_append_number(out, angle, 4);
+        text_append(out, ")");
+    }
+    text_format(out, "\" fill=\"#%02x%02x%02x\"", (int)(style->color.r*255 + 0.5f),
+                (int)(style->color.g*255 + 0.5f), (int)(style->color.b*255 + 0.5f));
+    if ( style->color.a < 0.9995f ) {
+        text_append(out, " fill-opacity=\"");
+        text_append_number(out, style->color.a, 3);
+        text_append(out, "\"");
+    }
+
+    if ( as_outlines ) {
+        write_text_outlines(ex, out, text, &layout, decimals);
+    }
+    else {
+        const char* anchors[TextAlign_COUNT] = { "start", "middle", "end" };
+        write_font_family(out, style->font);
+        text_append(out, " font-size=\"");
+        text_append_number(out, size, decimals);
+        text_append(out, "\"");
+        if ( style->flags & TextFlags_BOLD ) {
+            text_append(out, " font-weight=\"bold\"");
+        }
+        if ( style->flags & TextFlags_ITALIC ) {
+            text_append(out, " font-style=\"italic\"");
+        }
+        if ( style->align != TextAlign_LEFT ) {
+            text_format(out, " text-anchor=\"%s\"", anchors[style->align]);
+        }
+        text_append(out, " xml:space=\"preserve\" style=\"line-height:");
+        text_append_number(out, layout.line_height/style->size, 4);
+        text_append(out, ";font-variant-ligatures:none\">");
+
+        for ( i64 li = 0; li < layout.lines.count; ++li ) {
+            TextLine* line = &layout.lines.data[li];
+            text_append(out, "<tspan sodipodi:role=\"line\" x=\"");
+            text_append_number(out, text->width*style->align/2/ex->scale, decimals);
+            text_append(out, "\" y=\"");
+            text_append_number(out, line->baseline/ex->scale, decimals);
+            text_append(out, "\">");
+            char* str = text_to_utf8(text->chars + line->first, line->end - line->first);
+            if ( str ) {
+                write_escaped(out, str);
+                mlt_free(str, "Text");
+            }
+            text_append(out, "</tspan>");
+        }
+        text_append(out, "</text>\n");
+    }
+    text_layout_free(&layout);
+    ex->num_elements++;
+    ex->num_texts++;
+}
+
+static void
+write_layer(SvgExporter* ex, SvgText* out, SvgText* defs, int layer_i, b32 text_as_outlines)
 {
     SvgLayer* layer = &ex->layers.data[layer_i];
 
@@ -2036,6 +2238,10 @@ write_layer(SvgExporter* ex, SvgText* out, SvgText* defs, int layer_i)
         text_format(out, " filter=\"url(#b%d)\"", layer_i);
     }
     text_append(out, ">\n");
+
+    if ( layer->source->text ) {
+        write_text(ex, out, layer->source->text, text_as_outlines);
+    }
 
     i32 mask = -1;
     for ( i64 i = 0; i < layer->items.count; ++i ) {
@@ -2065,13 +2271,21 @@ gather_strokes(SvgExporter* ex, Layer* root_layer, i64* out_num_strokes)
     DArray<i32> kept = {};
 
     for ( Layer* l = root_layer; l != NULL; l = l->next ) {
-        if ( !(l->flags & LayerFlags_VISIBLE) || l->strokes.count == 0 || l->alpha <= 0 ) {
+        if ( !(l->flags & LayerFlags_VISIBLE) || (l->strokes.count == 0 && !l->text) || l->alpha <= 0 ) {
             continue;
         }
         SvgLayer layer = {};
         layer.source = l;
         layer.bounds = bounds_empty();
         layer.first_stroke = ex->strokes.count;
+
+        if ( l->text && l->text->style.color.a > 0 && !text_is_blank(l->text) ) {
+            if ( !ex->has_origin ) {
+                ex->origin = l->text->position;
+                ex->has_origin = true;
+            }
+            layer.bounds = text_svg_bounds(ex, l->text);
+        }
 
         StrokeIterator iter = {};
         for ( Stroke* s = stroke_iter_init(&l->strokes, &iter); s != NULL; s = stroke_iter_next(&iter) ) {
@@ -2081,8 +2295,9 @@ gather_strokes(SvgExporter* ex, Layer* root_layer, i64* out_num_strokes)
             if ( s->num_points <= 0 || (!stroke.is_eraser && s->brush.color.a <= 0) ) {
                 continue;
             }
-            if ( ex->strokes.count == 0 ) {
+            if ( !ex->has_origin ) {
                 ex->origin = s->points[0];
+                ex->has_origin = true;
             }
             stroke_points(ex, s, &points);
             stroke.bounds = bounds_for_points(points.data, points.count);
@@ -2197,11 +2412,14 @@ svg_build(Milton* milton, SvgExportOptions options, DArray<char>* out, SvgExport
         write_classes(ex, &classes);
         write_masks(ex, &defs, &eraser_items, &eraser_uses);
         for ( i64 li = 0; li < ex->layers.count; ++li ) {
-            write_layer(ex, &body, &defs, (int)li);
+            write_layer(ex, &body, &defs, (int)li, options.text_as_outlines);
         }
 
         text_append(out, "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\""
                          " xmlns:inkscape=\"http://www.inkscape.org/namespaces/inkscape\"");
+        if ( ex->num_texts > 0 && !options.text_as_outlines ) {
+            text_append(out, " xmlns:sodipodi=\"http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd\"");
+        }
         text_format(out, " width=\"%.0f\" height=\"%.0f\" viewBox=\"0 0 %.0f %.0f\"", width, height, width, height);
         text_append(out, " stroke-linecap=\"round\" stroke-linejoin=\"round\">\n");
         text_append(out, &classes);
@@ -2232,6 +2450,7 @@ svg_build(Milton* milton, SvgExportOptions options, DArray<char>* out, SvgExport
     if ( out_stats ) {
         out_stats->num_strokes = num_strokes;
         out_stats->num_elements = ex->num_elements;
+        out_stats->num_texts = ex->num_texts;
     }
 
     for ( i64 li = 0; li < ex->layers.count; ++li ) {
@@ -2274,8 +2493,9 @@ svg_export_to_file(Milton* milton, SvgExportOptions options, PATH_CHAR* fname)
             ok = fclose(fd) == 0 && ok;
             if ( ok ) {
                 char msg[256];
-                snprintf(msg, sizeof(msg), "Exported %d strokes as %d shapes. The file size is %.1f KB.",
-                         (int)stats.num_strokes, (int)stats.num_elements, svg.count/1024.0);
+                snprintf(msg, sizeof(msg), "Exported %d strokes as %d shapes, and %d text layers. The file size is %.1f KB.",
+                         (int)stats.num_strokes, (int)(stats.num_elements - stats.num_texts),
+                         (int)stats.num_texts, svg.count/1024.0);
                 platform_dialog(msg, "Success");
             }
             else {

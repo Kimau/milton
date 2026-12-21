@@ -123,6 +123,7 @@ init_localization()
         EN(TXT_svg_order_drawing, "Keep the layer and drawing order");
         EN(TXT_svg_order_islands, "Group separate strokes (smaller file)");
         EN(TXT_svg_include_background, "Include the background color");
+        EN(TXT_svg_text_as_outlines, "Convert text to outlines");
         EN(TXT_text, "Text");
         EN(TXT_font, "Font");
         EN(TXT_font_missing_PERCENTS, "%s is not installed. Showing Carlito.");

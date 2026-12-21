@@ -1076,7 +1076,7 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
         SvgExportOptions* options = &gui->svg_options;
 
         ImGui::SetNextWindowPos(ImVec2(100, 30), ImGuiSetCond_FirstUseEver);
-        ImGui::SetNextWindowSize({ui_scale*350, ui_scale*235}, ImGuiSetCond_FirstUseEver);
+        ImGui::SetNextWindowSize({ui_scale*350, ui_scale*260}, ImGuiSetCond_FirstUseEver);
         if ( ImGui::Begin(loc(TXT_export_to_svg_DOTS), &opened, ImGuiWindowFlags_NoCollapse) ) {
             ImGui::TextWrapped("%s", loc(TXT_MSG_svg_exports_visible_layers));
             ImGui::Separator();
@@ -1086,6 +1086,10 @@ milton_imgui_tick(MiltonInput* input, PlatformState* platform,  Milton* milton, 
             bool background = options->background != 0;
             if ( ImGui::Checkbox(loc(TXT_svg_include_background), &background) ) {
                 options->background = background;
+            }
+            bool text_as_outlines = options->text_as_outlines != 0;
+            if ( ImGui::Checkbox(loc(TXT_svg_text_as_outlines), &text_as_outlines) ) {
+                options->text_as_outlines = text_as_outlines;
             }
             if ( ImGui::Button(loc(TXT_export)) ) {
                 should_export = true;
