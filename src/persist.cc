@@ -914,12 +914,12 @@ platform_settings_save(PlatformSettings* prefs)
     }
 }
 
-// Reads settings from before the last `num_missing` key actions existed (Action_SWAP_COLORS).
-// They moved the bindings that come after them.
+// Reads settings from before the last `num_missing` key actions existed (Action_SWAP_COLORS and
+// Action_FIT_LAYER). They moved the bindings that come after them.
 static b32
 read_settings_with_missing_actions(MiltonSettings* settings, FILE* fd, int num_missing)
 {
-    const int first_missing = Action_SWAP_COLORS + 1 - num_missing;
+    const int first_missing = Action_FIT_LAYER + 1 - num_missing;
     const int num_old_bindings = Action_COUNT_WITH_RELEASE - num_missing;
     MiltonSettings old = {};
 
@@ -937,7 +937,7 @@ read_settings_with_missing_actions(MiltonSettings* settings, FILE* fd, int num_m
             if ( b.action >= first_missing ) {
                 b.action = (BindableAction)(b.action + num_missing);
             }
-            for ( int m = first_missing; m <= Action_SWAP_COLORS; ++m ) {
+            for ( int m = first_missing; m <= Action_FIT_LAYER; ++m ) {
                 if ( b.action != Action_NONE
                      && b.bound_key == bindings[m].bound_key && b.modifiers == bindings[m].modifiers ) {
                     bindings[m].bound_key = Binding::UNBOUND;  // The user is using this key for something else.
@@ -963,6 +963,9 @@ milton_settings_load(MiltonSettings* settings)
         if ( fread(&struct_size, sizeof(u16), 1, fd) ) {
             if (struct_size == sizeof(*settings) - sizeof(Binding)) {
                 ok = read_settings_with_missing_actions(settings, fd, 1);
+            }
+            else if (struct_size == sizeof(*settings) - 2*sizeof(Binding)) {
+                ok = read_settings_with_missing_actions(settings, fd, 2);
             }
             else if (struct_size <= sizeof(*settings)) {
                 if ( fread(settings, sizeof(*settings), 1, fd) ) {

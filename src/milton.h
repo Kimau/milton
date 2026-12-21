@@ -372,6 +372,9 @@ void milton_toggle_brush_smoothing(Milton* milton);
 void peek_out_trigger_start(Milton* milton, int flags/* PeekOutFlags*/ = 0);
 void peek_out_trigger_stop(Milton* milton);
 
+// Zoom and pan so that the strokes of the current layer fill the window.
+void milton_fit_working_layer(Milton* milton);
+
 void transform_start(Milton* milton, v2i pointer);
 void transform_stop(Milton* milton);
 

@@ -139,6 +139,7 @@ enum Texts
     TXT_Action_DRAG_ZOOM,
     TXT_Action_TRANSFORM,
     TXT_Action_SWAP_COLORS,
+    TXT_Action_FIT_LAYER,
 
 #if MILTON_ENABLE_PROFILING
     TXT_Action_TOGGLE_DEBUG_WINDOW,

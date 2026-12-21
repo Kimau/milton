@@ -1388,6 +1388,85 @@ drag_zoom_tick(Milton* milton, MiltonInput const* input)
 
 
 void
+milton_fit_working_layer(Milton* milton)
+{
+    if ( is_user_drawing(milton)
+         || milton->current_mode == MiltonMode::PEEK_OUT
+         || milton->current_mode == MiltonMode::DRAG_ZOOM ) {
+        return;
+    }
+
+    CanvasView* view = milton->view;
+    const double cos_angle = cos(view->angle);
+    const double sin_angle = sin(view->angle);
+
+    // Bounds of the layer in the directions of the screen, which are not those of the canvas when
+    // the view is rotated. They are relative to the first point to keep precision.
+    b32 has_bounds = false;
+    v2l origin = {};
+    double left = 0, right = 0, top = 0, bottom = 0;
+
+    StrokeIterator iter = {};
+    for ( Stroke* s = stroke_iter_init(&milton->canvas->working_layer->strokes, &iter);
+          s != NULL;
+          s = stroke_iter_next(&iter) ) {
+        if ( s->flags & StrokeFlag_ERASER ) {
+            continue;
+        }
+        for ( i32 i = 0; i < s->num_points; ++i ) {
+            if ( !has_bounds ) {
+                origin = s->points[i];
+            }
+            v2l p = s->points[i] - origin;
+            double x = p.x * cos_angle + p.y * sin_angle;
+            double y = p.y * cos_angle - p.x * sin_angle;
+            double radius = (double)s->pressures[i] * s->brush.radius;
+
+            if ( !has_bounds ) {
+                left = x - radius;
+                right = x + radius;
+                top = y - radius;
+                bottom = y + radius;
+                has_bounds = true;
+            }
+            else {
+                left = min(left, x - radius);
+                right = max(right, x + radius);
+                top = min(top, y - radius);
+                bottom = max(bottom, y + radius);
+            }
+        }
+    }
+
+    if ( !has_bounds || view->screen_size.w <= 0 || view->screen_size.h <= 0 ) {
+        return;
+    }
+
+    const double fill = 0.9;  // Leave a margin around the layer.
+    double scale = max((right - left) / (view->screen_size.w * fill),
+                    (bottom - top) / (view->screen_size.h * fill));
+    scale = min(max(ceil(scale), (double)MINIMUM_SCALE), (double)VIEW_SCALE_LIMIT);
+
+    if ( milton->working_stroke.flags & StrokeFlag_RELATIVE_TO_CANVAS ) {
+        // Keep the size that the brush has on the canvas.
+        i32* size = pointer_to_brush_size(milton);
+        *size = (i32)max(*size * (view->scale / scale), 1.0);
+    }
+
+    double center_x = (left + right) / 2;
+    double center_y = (top + bottom) / 2;
+    view->pan_center = {
+        origin.x + (i64)(center_x * cos_angle - center_y * sin_angle),
+        origin.y + (i64)(center_y * cos_angle + center_x * sin_angle),
+    };
+    view->zoom_center = view->screen_size / 2;
+    view->scale = (i64)scale;
+
+    milton_update_brushes(milton);
+    gpu_update_canvas(milton->renderer, milton->canvas, view);
+}
+
+void
 transform_start(Milton* milton, v2i pointer)
 {
     if (milton->current_mode != MiltonMode::TRANSFORM) {

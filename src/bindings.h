@@ -45,6 +45,7 @@ enum BindableAction
     Action_DRAG_ZOOM,
     Action_TRANSFORM,
     Action_SWAP_COLORS,
+    Action_FIT_LAYER,
 
     #if MILTON_ENABLE_PROFILING
         // Debug bindings
