@@ -77,7 +77,7 @@ milton_update_brushes(Milton* milton)
         Brush* brush = &milton->brushes[i];
         i32 size = milton->brush_sizes[i];
 
-        brush->radius = size * milton->view->scale;
+        brush->radius = (i32)min(size * milton->view->scale, (i64)INT_MAX);
         mlt_assert(brush->radius < FLT_MAX);
         if ( i == BrushEnum_PEN ) {
             // Alpha is set by the UI
@@ -1350,7 +1350,7 @@ static void
 drag_zoom_tick(Milton* milton, MiltonInput const* input)
 {
     MiltonDragZoom* drag = milton->drag_zoom;
-    f32 drag_factor = 100.0f * ( static_cast<f32>(drag->start_size) / VIEW_SCALE_LIMIT );
+    f32 drag_factor = static_cast<f32>(drag->start_size) / 655.36f;
     v2i delta = drag_cursor_delta(milton, drag->start_point, &drag->last_point);
 
     drag->size -= drag_factor * delta.x;
@@ -1511,7 +1511,7 @@ milton_update_and_render(Milton* milton, MiltonInput const* input)
             milton->view->scale = (i32)(ceilf(milton->view->scale / scale_factor));
         }
         else if ( input->scale < 0 && milton->view->scale < view_scale_limit ) {
-            milton->view->scale = (i32)(milton->view->scale * scale_factor) + 1;
+            milton->view->scale = min((i32)(milton->view->scale * scale_factor) + 1, view_scale_limit);
         }
 
         milton_update_brushes(milton);

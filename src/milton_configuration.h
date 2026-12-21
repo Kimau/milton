@@ -42,10 +42,10 @@
         #define SCALE_FACTOR 1.5f
     #endif
 
-#define VIEW_SCALE_LIMIT (1 << 16)
+#define VIEW_SCALE_LIMIT (1 << 22)
     #if MILTON_ZOOM_DEBUG
         #undef VIEW_SCALE_LIMIT
-        #define VIEW_SCALE_LIMIT (1 << 20)
+        #define VIEW_SCALE_LIMIT (1 << 24)
     #endif
 
 #define DEFAULT_PEEK_OUT_INCREMENT_LOG 2.0

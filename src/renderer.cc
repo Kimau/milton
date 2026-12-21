@@ -18,6 +18,10 @@
 
 
 #define RENDER_CHUNK_SIZE_LOG2 28
+// Used when the view is zoomed out further than RENDER_CHUNK_ZOOMED_OUT_SCALE. Chunks of the regular
+// size are only a few pixels wide there, and we clear the render data when moving to another chunk.
+#define RENDER_CHUNK_SIZE_LOG2_ZOOMED_OUT 34
+#define RENDER_CHUNK_ZOOMED_OUT_SCALE (1<<16)
 
 
 enum ImmediateFlag
@@ -67,7 +71,8 @@ struct RenderBackend
 {
     f32 viewport_limits[2];  // OpenGL limits to the framebuffer size.
 
-    v2i render_center;
+    v2i render_center;  // In chunks.
+    i32 render_chunk_size_log2;
 
     // OpenGL programs.
 
@@ -230,6 +235,7 @@ RenderBackend*
 gpu_allocate_render_backend(Arena* arena)
 {
     RenderBackend* p = arena_alloc_elem(arena, RenderBackend);
+    p->render_chunk_size_log2 = RENDER_CHUNK_SIZE_LOG2;
     return p;
 }
 
@@ -850,10 +856,10 @@ set_screen_size(RenderBackend* r, float* fscreen)
 }
 
 static
-v2i
+v2l
 relative_to_render_center(RenderBackend* r, v2l point)
 {
-    v2i result = VEC2I(point - VEC2L(r->render_center*(1<<RENDER_CHUNK_SIZE_LOG2)));
+    v2l result = point - VEC2L(r->render_center) * ((i64)1 << r->render_chunk_size_log2);
     return result;
 }
 
@@ -863,10 +869,13 @@ gpu_update_canvas(RenderBackend* r, CanvasState* canvas, CanvasView* view)
     v2i center = view->zoom_center;
     v2l pan = view->pan_center;
 
-    v2i new_render_center = VEC2I(pan / (i64)(1<<RENDER_CHUNK_SIZE_LOG2));
-    if ( new_render_center != r->render_center ) {
+    i32 chunk_size_log2 = view->scale > RENDER_CHUNK_ZOOMED_OUT_SCALE ? RENDER_CHUNK_SIZE_LOG2_ZOOMED_OUT
+                                                                      : RENDER_CHUNK_SIZE_LOG2;
+    v2i new_render_center = VEC2I(pan / ((i64)1 << chunk_size_log2));
+    if ( new_render_center != r->render_center || chunk_size_log2 != r->render_chunk_size_log2 ) {
         milton_log("Moving to new render center. %d, %d Clearing render data.\n", new_render_center.x, new_render_center.y);
         r->render_center = new_render_center;
+        r->render_chunk_size_log2 = chunk_size_log2;
         gpu_free_strokes(r, canvas);
     }
 
@@ -888,10 +897,12 @@ gpu_update_canvas(RenderBackend* r, CanvasState* canvas, CanvasView* view)
 
     f32 matrix_inverse[] = { cos_angle, -sin_angle, sin_angle, cos_angle };
 
+    v2l relative_pan = relative_to_render_center(r, pan);
+
     for (sz i = 0; i < array_count(ps); ++i) {
         gl::set_uniform_mat2(ps[i], "u_rotation", matrix);
         gl::set_uniform_mat2(ps[i], "u_rotation_inverse", matrix_inverse);
-        gl::set_uniform_vec2i(ps[i], "u_pan_center", 1, relative_to_render_center(r, pan).d);
+        gl::set_uniform_vec2(ps[i], "u_pan_center", (f32)relative_pan.x, (f32)relative_pan.y);
         gl::set_uniform_vec2i(ps[i], "u_zoom_center", 1, center.d);
     }
 
@@ -978,31 +989,35 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
             size_t indices_i = 0;
             size_t debug_i = 0;
             for ( i64 i=0; i < npoints-1; ++i ) {
-                v2i point_i = relative_to_render_center(r, stroke->points[i]);
-                v2i point_j = relative_to_render_center(r, stroke->points[i+1]);
+                v2l relative_i = relative_to_render_center(r, stroke->points[i]);
+                v2l relative_j = relative_to_render_center(r, stroke->points[i+1]);
+                v2f point_i = { (f32)relative_i.x, (f32)relative_i.y };
+                v2f point_j = { (f32)relative_j.x, (f32)relative_j.y };
 
                 Brush brush = stroke->brush;
                 float radius_i = stroke->pressures[i]*brush.radius;
                 float radius_j = stroke->pressures[i+1]*brush.radius;
 
                 u16 idx = (u16)bounds_i;
-                if ( point_i == point_j ) {
-                    i32 min_x = min(point_i.x - radius_i, point_j.x - radius_j);
-                    i32 min_y = min(point_i.y - radius_i, point_j.y - radius_j);
-                    i32 max_x = max(point_i.x + radius_i, point_j.x + radius_j);
-                    i32 max_y = max(point_i.y + radius_i, point_j.y + radius_j);
+                if ( relative_i == relative_j ) {
+                    f32 min_x = min(point_i.x - radius_i, point_j.x - radius_j);
+                    f32 min_y = min(point_i.y - radius_i, point_j.y - radius_j);
+                    f32 max_x = max(point_i.x + radius_i, point_j.x + radius_j);
+                    f32 max_y = max(point_i.y + radius_i, point_j.y + radius_j);
 
                     // Bounding geometry and attributes
 
                     mlt_assert (bounds_i < ((1<<16)-4));
 
-                    bounds[bounds_i++] = { (float)min_x, (float)min_y, (float)stroke_z };
-                    bounds[bounds_i++] = { (float)min_x, (float)max_y, (float)stroke_z };
-                    bounds[bounds_i++] = { (float)max_x, (float)max_y, (float)stroke_z };
-                    bounds[bounds_i++] = { (float)max_x, (float)min_y, (float)stroke_z };
+                    bounds[bounds_i++] = { min_x, min_y, (float)stroke_z };
+                    bounds[bounds_i++] = { min_x, max_y, (float)stroke_z };
+                    bounds[bounds_i++] = { max_x, max_y, (float)stroke_z };
+                    bounds[bounds_i++] = { max_x, min_y, (float)stroke_z };
                 } else {
                     // Points are different. Do a coordinate change for a tighter box.
-                    v2f d = normalized(v2i_to_v2f(point_j - point_i));
+                    // Subtract before converting to float. Different points can have the same float values.
+                    v2l delta = relative_j - relative_i;
+                    v2f d = normalized(v2f{ (f32)delta.x, (f32)delta.y });
                     auto basis_change = [&d](v2f v) {
                         v2f res = {
                             v.x * d.x + v.y * d.y,
@@ -1011,8 +1026,8 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
 
                         return res;
                     };
-                    v2f a = basis_change(v2i_to_v2f(point_i));
-                    v2f b = basis_change(v2i_to_v2f(point_j));
+                    v2f a = basis_change(point_i);
+                    v2f b = basis_change(point_j);
 
                     f32 rad = max(radius_i, radius_j);
 
@@ -1047,8 +1062,8 @@ gpu_cook_stroke(Arena* arena, RenderBackend* r, Stroke* stroke, CookStrokeOpt co
 
                 // Add attributes for each new vertex.
                 for ( int repeat = 0; repeat < 4; ++repeat ) {
-                    apoints[apoints_i++] = { (float)point_i.x, (float)point_i.y, pressure_a };
-                    bpoints[bpoints_i++] = { (float)point_j.x, (float)point_j.y, pressure_b };
+                    apoints[apoints_i++] = { point_i.x, point_i.y, pressure_a };
+                    bpoints[bpoints_i++] = { point_j.x, point_j.y, pressure_b };
                     #if STROKE_DEBUG_VIZ
                         v3f debug_color;
 
@@ -1471,6 +1486,9 @@ gpu_render_canvas(RenderBackend* r, i32 view_x, i32 view_y,
                             // Box filter implementation uses the separable property.
                             // Apply horizontal pass and then vertical pass.
                             int kernel_size = e->blur.kernel_size * e->blur.original_scale / r->scale;
+                            // Bigger kernels take too long to draw. They happen when zooming into a layer
+                            // that was blurred from far away.
+                            kernel_size = min(kernel_size, max(r->width, r->height));
                             box_filter_pass(r, kernel_size, BoxFilterPass_VERTICAL);
                             swap(out_texture, in_texture);
                             glBindTexture(texture_target, in_texture);
