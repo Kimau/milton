@@ -673,9 +673,6 @@ typedef struct EasyTab_s
     WTMGRDEFCONTEXTEX WTMgrDefContextEx;
 
 
-    LONG InputOriginX;
-    LONG InputOriginY;
-
     LONG InputExtentX;
     LONG InputExtentY;
 
@@ -1007,8 +1004,6 @@ EasyTabResult EasyTab_Load_Ex(HWND Window,
         LogContext.lcPktRate = DesiredPktRate;
         #endif
 
-        EasyTab->InputOriginX = LogContext.lcInOrgX;
-        EasyTab->InputOriginY = LogContext.lcInOrgY;
         EasyTab->InputExtentX = LogContext.lcInExtX;
         EasyTab->InputExtentY = LogContext.lcInExtY;
 
@@ -1119,20 +1114,20 @@ EasyTabResult EasyTab_HandleEvent(HWND Window, UINT Message, LPARAM LParam, WPAR
             float y;
             if (EASYTAB_SIGN(EasyTab->OutputExtentX) == EASYTAB_SIGN(EasyTab->InputExtentX))
             {
-                x = ((PacketBuffer[i].pkX - EasyTab->InputOriginX) * EASYTAB_ABS(EasyTab->OutputExtentX) / (float)EASYTAB_ABS(EasyTab->InputExtentX)) + EasyTab->OutputOriginX;
+                x = (PacketBuffer[i].pkX * EASYTAB_ABS(EasyTab->OutputExtentX) / (float)EASYTAB_ABS(EasyTab->InputExtentX)) + EasyTab->OutputOriginX;
             }
             else
             {
-                x = EASYTAB_ABS(EasyTab->OutputExtentX) * (EASYTAB_ABS(EasyTab->InputExtentX) - (PacketBuffer[i].pkX - EasyTab->InputOriginX)) / (float)EASYTAB_ABS(EasyTab->InputExtentX) +  EasyTab->OutputOriginX;
+                x = EASYTAB_ABS(EasyTab->OutputExtentX) * (EASYTAB_ABS(EasyTab->InputExtentX) - PacketBuffer[i].pkX) / (float)EASYTAB_ABS(EasyTab->InputExtentX) +  EasyTab->OutputOriginX;
             }
 
             if (EASYTAB_SIGN(EasyTab->OutputExtentX) == EASYTAB_SIGN(EasyTab->InputExtentX))
             {
-                y = ((PacketBuffer[i].pkY - EasyTab->InputOriginY) * EASYTAB_ABS(EasyTab->OutputExtentY) / (float)EASYTAB_ABS(EasyTab->InputExtentY)) + EasyTab->OutputOriginY;
+                y = (PacketBuffer[i].pkY * EASYTAB_ABS(EasyTab->OutputExtentY) / (float)EASYTAB_ABS(EasyTab->InputExtentY)) + EasyTab->OutputOriginY;
             }
             else
             {
-                y = EASYTAB_ABS(EasyTab->OutputExtentY) * (EASYTAB_ABS(EasyTab->InputExtentY) - (PacketBuffer[i].pkY - EasyTab->InputOriginY)) / (float)EASYTAB_ABS(EasyTab->InputExtentY) +  EasyTab->OutputOriginY;
+                y = EASYTAB_ABS(EasyTab->OutputExtentY) * (EASYTAB_ABS(EasyTab->InputExtentY) - PacketBuffer[i].pkY) / (float)EASYTAB_ABS(EasyTab->InputExtentY) +  EasyTab->OutputOriginY;
             }
 
 
