@@ -1,3 +1,31 @@
+# Fork Changes and Updates
+
+Changes in this fork since upstream Milton (`768c035`, August 2022).
+
+**New**
+- **Text layers:** press `t` and drag to add text, or click text to edit it. Set the font, size, bold/italic, alignment, line spacing and color. Installed fonts load on Windows only; elsewhere text uses Carlito.
+- **SVG export:** exports the visible layers, with text kept as text or converted to outlines.
+- **Secondary color:** paint with the right mouse button, and swap colors with `x`.
+- **Fit layer to window:** press `f`.
+- **Straight lines:** hold `b` to draw a line from the end of the last stroke.
+- **Zoom:** zoom out 64 times further.
+
+**Improved**
+- The cursor stays in place while dragging to resize the brush, zoom or rotate (mouse only, not on macOS).
+- The brush size updates while drag-zooming, as it does with the mouse wheel.
+- Strokes store fewer points.
+
+**Fixed**
+- Pen offset on tablets (Windows).
+- Large strokes disappearing when zoomed out.
+- Wrong colors and framing in exported images.
+- The canvas could change partway through a save.
+- Getting stuck in a drag mode after pressing a second modifier key.
+
+**File format:** canvases with text are saved as version 11, which upstream Milton can't open. Canvases without text stay at version 10.
+
+---
+
 ![MiltonLogo](http://i.imgur.com/ADgRZUB.png)
 
 [Milton](https://github.com/serge-rgb/milton) is an open source application that lets you Just Paint.
